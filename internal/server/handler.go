@@ -782,13 +782,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	realm, bareModel := resolveModel(peek.Model)
 
 	// 接入 key 的模型白名单：越权模型在**任何上游调用之前**拒绝（404，OpenAI 客户端
-	// 按"模型不存在"处理）；文案点明是 key 授权范围，避免误判为上游模型下线。
-	// scope 随后贯穿选号/粘性/兜底：nil=不限（管理面测试台），空集合=一把都不允许。
+	// 按"模型不存在"处理）。只回一句「该模型未接入」，不再解释后台勾选路径/模型名。
 	key := accessKeyOf(r)
 	if key != nil && !key.AllowsModel(peek.Model) {
-		writeOpenAIErrorHint(w, http.StatusNotFound, "model_not_found",
-			"model is not enabled for this access key: "+peek.Model,
-			"该模型未授权给当前接入 key：到管理后台「接入映射」勾选后重试，或改用已授权模型")
+		writeOpenAIError(w, http.StatusNotFound, "model_not_found", "该模型未接入")
 		return
 	}
 	scope := scopeOfKey(key)

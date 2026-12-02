@@ -96,6 +96,13 @@ func TestAccessKeyModelNotAllowed(t *testing.T) {
 	if !assertJSONErrorCode(t, rec.Body.String(), "model_not_found") {
 		return
 	}
+	// 只提示一句「该模型未接入」：不再带后台勾选路径/模型名等解释。
+	if !strings.Contains(rec.Body.String(), "该模型未接入") {
+		t.Errorf("错误文案应只提示「该模型未接入」: %s", rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "接入映射") || strings.Contains(rec.Body.String(), "未授权") {
+		t.Errorf("错误文案不应包含额外解释: %s", rec.Body)
+	}
 	if calls != 0 {
 		t.Errorf("越权模型不应打到上游，calls=%d", calls)
 	}
