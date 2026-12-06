@@ -847,7 +847,7 @@ func TestUpstreamVersionConfig(t *testing.T) {
 	if c2, err := Load(""); err != nil || c2.Upstream.ClientVersion == "" || c2.Upstream.CliVersion == "" {
 		t.Errorf("default versions=%q/%q 应取自示例配置 (err=%v)",
 			c2.Upstream.ClientVersion, c2.Upstream.CliVersion, err)
-	} else if c2.Upstream.ClientVersion != "5.9.3" || c2.Upstream.CliVersion != "2.179.0" {
+	} else if c2.Upstream.ClientVersion != "5.11.3" || c2.Upstream.CliVersion != "2.188.0" {
 		t.Errorf("示例配置的默认版本=%q/%q，若刚改过 config.default.json 请同步本断言",
 			c2.Upstream.ClientVersion, c2.Upstream.CliVersion)
 	}
@@ -868,7 +868,7 @@ func TestUpstreamVersionConfig(t *testing.T) {
 //
 // 也就是说 upstream.client_version / cli_version 一旦在 config.json 里显式置空，运行期
 // 就是空串（UA 变 `WorkBuddy/ WorkBuddy/ CLI/`、X-IDE-Version 变空），不会悄悄变回
-// config.default.json 里的 5.9.3 / 2.179.0。想回默认值要么删掉该键，要么写 null。
+// config.default.json 里的 5.11.3 / 2.188.0。想回默认值要么删掉该键，要么写 null。
 func TestUpstreamVersionExplicitEmptyNotRefilled(t *testing.T) {
 	dir := t.TempDir()
 

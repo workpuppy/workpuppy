@@ -115,11 +115,11 @@ type Config struct {
 		// 自定义值改写。
 		UserAgent string `json:"user_agent"`
 		// ClientVersion WorkBuddy 客户端版本段（出站 UA 的 `WorkBuddy/<ver>` 与白名单
-		// 头组 X-IDE-Version 的取值）。默认值来自 config.default.json（当前 5.9.3），
+		// 头组 X-IDE-Version 的取值）。默认值来自 config.default.json（当前 5.11.3），
 		// headers 层不再自带兜底；显式配置（如升级后的桌面包版本）则随配置走。
 		ClientVersion string `json:"client_version"`
 		// CliVersion 出站 UA 中 `CLI/<ver>` 段的版本。默认值同样来自
-		// config.default.json（当前 2.179.0），不做第二层兜底。
+		// config.default.json（当前 2.188.0），不做第二层兜底。
 		CliVersion string `json:"cli_version"`
 
 		// DeviceToken 设备风控 Token（X-Device-Token 头）全局兜底。

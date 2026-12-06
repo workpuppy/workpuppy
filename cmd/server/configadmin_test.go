@@ -166,7 +166,7 @@ func TestConfigStoreSaveAndReset(t *testing.T) {
 // TestConfigStoreSaveEmptyStringPersistsAsEmpty 回答「后台清空字符串字段后落盘是什么」：
 // 前端对文本字段读的是 input.value（空 = `""`），所以后端拿到的 patch 值就是空串，
 // 落盘是 `"client_version": ""` —— **既不是 null，也不是删键**。
-// 于是运行期（Load 只对缺失/null 回落）不会变回 config.default.json 的 5.9.3。
+// 于是运行期（Load 只对缺失/null 回落）不会变回 config.default.json 的 5.11.3。
 //
 // 对照：Reset（页面上的「恢复默认」）走的是"删键 → 用 Default() 物化"的路径，
 // 落盘结果是默认值字面量本身，同样不是 null。
