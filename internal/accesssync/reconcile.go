@@ -33,14 +33,26 @@ type Reconciler struct {
 	Store  *accesskey.Store
 	Pool   PoolView
 	Prober ModelProber
+	// AuthDir auths 目录。用于区分“账号文件已删除”与“token 过期/缺失但文件还在”：
+	// 前者才从接入配置裁剪，后者保留配置由账号页 ⚠️ 提示处理。
+	AuthDir string
 
 	// modelMu 串行化模型探测：多个离池批次/账号删除并发时，避免同时打上游。
 	modelMu sync.Mutex
 }
 
 // New 构造协调器。
-func New(store *accesskey.Store, p PoolView, prober ModelProber) *Reconciler {
-	return &Reconciler{Store: store, Pool: p, Prober: prober}
+func New(store *accesskey.Store, p PoolView, prober ModelProber, authDir string) *Reconciler {
+	return &Reconciler{Store: store, Pool: p, Prober: prober, AuthDir: authDir}
+}
+
+// OnSynced 账号池与 auths 目录对齐完成后的幂等回调：按“文件是否仍存在”裁剪账号引用。
+//
+// 为什么需要它而不是只靠 OnRemoved：缺 token/文件-only 的账号本来就不在池里，
+// 删掉文件不会触发 removed 事件；但这个 UID 可能仍被接入配置引用。OnSynced 每次都
+// 核对文件集合，才能覆盖这种“池里没有、文件也没了”的删除。
+func (r *Reconciler) OnSynced() {
+	r.pruneAccounts()
 }
 
 // OnRemoved 账号池回调入口：账号裁剪同步执行（快），模型探测放到后台（可能慢，
@@ -108,11 +120,24 @@ func affectedModelKeys(keys []accesskey.Key, removed []pool.RemovedAccount) map[
 	return affected
 }
 
-// pruneAccounts 把所有 key 的显式 accounts 对齐到当前池（AllAccounts 无列表可裁）。
+// pruneAccounts 把所有 key 的显式 accounts 对齐到“账号文件仍存在”的集合。
+//
+// 不能只看 Pool.List：token 过期/缺失但 auth 文件还在的账号会被 LoadDir 跳过，
+// 却不应从接入配置里删掉（账号页会显示 ⚠️ 提示）。只有文件真的不存在才裁。
 func (r *Reconciler) pruneAccounts() {
 	valid := make(map[string]bool)
 	for _, st := range r.Pool.List() {
 		valid[st.UID] = true
+	}
+	fileUIDs := map[string]bool{}
+	if r.AuthDir != "" {
+		files, err := auth.UIDsWithFiles(r.AuthDir)
+		if err != nil {
+			// 目录读失败时不裁剪：宁可保留旧引用，也不能因为一次 IO 抖动把配置清空。
+			log.Printf("WARN: [accesssync] 扫描 auths 目录失败，跳过本次账号裁剪: %v", err)
+			return
+		}
+		fileUIDs = files
 	}
 	changed, err := r.Store.Prune(func(k accesskey.Key) (accesskey.Key, bool) {
 		if k.AllAccounts {
@@ -120,7 +145,7 @@ func (r *Reconciler) pruneAccounts() {
 		}
 		filtered := make([]string, 0, len(k.Accounts))
 		for _, uid := range k.Accounts {
-			if valid[uid] {
+			if valid[uid] || (r.AuthDir != "" && fileUIDs[uid]) {
 				filtered = append(filtered, uid)
 			}
 		}

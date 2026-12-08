@@ -434,36 +434,122 @@ const AuthFileGlob = "workbuddy*.json"
 // 与 LoadDir 不同：这里只提取 UID，不要求 accessToken 等凭证字段完整。账号页的
 // 「删除」需要在凭证损坏时也能定位到文件；删除后再由 LoadDir/SyncToDir 正常剔除池。
 // 同时兼容嵌套形（account.uid）与扁平形（顶层 uid）以及 UTF-8 BOM。
-func FindFilesByUID(dir, uid string) ([]string, error) {
-	if strings.TrimSpace(uid) == "" {
-		return nil, nil
-	}
+// FileEntry auths 目录里一个凭证文件的“尽量解析”结果。
+//
+// 与 Parse/LoadDir 的区别：即使 accessToken 缺失、账号文件暂时不可用，也保留
+// UID/nickname/realm 等可读字段，供管理面展示“token 可能失效”的行，以及
+// accesssync 判断“文件还在，不要裁掉接入配置”。
+type FileEntry struct {
+	UID          string
+	Nickname     string
+	Realm        string
+	AccessToken  string
+	RefreshToken string
+	ExpiresAt    int64
+	FilePath     string
+	// ParseErr 非 nil 表示文件存在但 Parse 不完整（缺 accessToken/坏 JSON 等）；
+	// 此时 UID 等字段可能来自宽松提取，只有 UID 非空才会返回。
+	ParseErr error
+}
+
+// ScanFiles 扫描 auths 目录，返回所有能提取到 UID 的凭证文件（含不完整凭证）。
+// 坏到连 UID 都读不出的文件无法归属/删除，直接跳过。
+func ScanFiles(dir string) ([]FileEntry, error) {
 	files, err := LoadAuthFiles(dir)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, 1)
+	out := make([]FileEntry, 0, len(files))
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			continue
 		}
 		raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
-		var probe struct {
+		var p struct {
+			Auth struct {
+				AccessToken  string `json:"accessToken"`
+				RefreshToken string `json:"refreshToken"`
+				ExpiresAt    int64  `json:"expiresAt"`
+				Domain       string `json:"domain"`
+				Realm        string `json:"realm"`
+			} `json:"auth"`
 			Account struct {
-				UID string `json:"uid"`
+				UID      string `json:"uid"`
+				Nickname string `json:"nickname"`
 			} `json:"account"`
-			UID string `json:"uid"`
+			AccessToken  string `json:"accessToken"`
+			RefreshToken string `json:"refreshToken"`
+			ExpiresAt    int64  `json:"expiresAt"`
+			Domain       string `json:"domain"`
+			Realm        string `json:"realm"`
+			UID          string `json:"uid"`
+			Nickname     string `json:"nickname"`
 		}
-		if err := json.Unmarshal(raw, &probe); err != nil {
+		if err := json.Unmarshal(raw, &p); err != nil {
 			continue
 		}
-		got := probe.Account.UID
-		if got == "" {
-			got = probe.UID
+		uid, nick := p.UID, p.Nickname
+		at, rt, exp := p.AccessToken, p.RefreshToken, p.ExpiresAt
+		realm, domain := p.Realm, p.Domain
+		// 嵌套形：有 auth/account 段就优先用它们（即使缺 accessToken）。
+		if p.Account.UID != "" || p.Auth.AccessToken != "" || p.Auth.RefreshToken != "" || p.Auth.Domain != "" {
+			uid, nick = p.Account.UID, p.Account.Nickname
+			at, rt, exp = p.Auth.AccessToken, p.Auth.RefreshToken, p.Auth.ExpiresAt
+			realm, domain = p.Auth.Realm, p.Auth.Domain
 		}
-		if got == uid {
-			out = append(out, f)
+		if strings.TrimSpace(uid) == "" {
+			continue
+		}
+		entry := FileEntry{
+			UID:          uid,
+			Nickname:     nick,
+			Realm:        ResolveRealm(realm, domain),
+			AccessToken:  at,
+			RefreshToken: rt,
+			ExpiresAt:    exp,
+			FilePath:     f,
+		}
+		if _, err := Parse(raw); err != nil {
+			entry.ParseErr = err
+		}
+		out = append(out, entry)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UID != out[j].UID {
+			return out[i].UID < out[j].UID
+		}
+		return out[i].FilePath < out[j].FilePath
+	})
+	return out, nil
+}
+
+// UIDsWithFiles 返回 auths 目录里仍有文件（即使凭证不完整）的 UID 集合。
+// accesssync 用它区分“账号文件被删了”与“token 过期/缺失但文件还在”。
+func UIDsWithFiles(dir string) (map[string]bool, error) {
+	entries, err := ScanFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		out[e.UID] = true
+	}
+	return out, nil
+}
+
+func FindFilesByUID(dir, uid string) ([]string, error) {
+	if strings.TrimSpace(uid) == "" {
+		return nil, nil
+	}
+	entries, err := ScanFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, 1)
+	for _, e := range entries {
+		if e.UID == uid {
+			out = append(out, e.FilePath)
 		}
 	}
 	sort.Strings(out)

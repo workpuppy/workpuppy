@@ -320,9 +320,10 @@ func main() {
 	}
 	// 接入配置与账号池一致性：启动先清掉已不存在的账号引用；之后 auths 目录监听
 	// 检测到账号离池时，回调立即裁剪 accounts，并按剩余账号能力异步裁剪显式 models。
-	accessSync := accesssync.New(accessKeys, p, up)
+	accessSync := accesssync.New(accessKeys, p, up, cfg.AuthDir)
 	accessSync.Reconcile(nil)
 	p.SetAccountsRemovedHook(accessSync.OnRemoved)
+	p.SetAccountsSyncedHook(accessSync.OnSynced)
 	log.Printf("接入配置账号同步已启用：账号离池即时回调（启动时已对齐一次，无定时兜底）")
 	pool.Configure(pool.Options{CreditSink: func(uid, realm string, delta, spent, balance int64) {
 		if delta > 0 {

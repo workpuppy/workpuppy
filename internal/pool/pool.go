@@ -81,6 +81,10 @@ type Pool struct {
 	// 文件被删除/解析失败导致 SyncToDir 剔除账号时触发；接入配置据此同步移除已失效
 	// 的账号引用。与新增回调一样必须在锁外触发，且携带离池时的 realm（离池后查不到）。
 	onAccountsRemoved func([]RemovedAccount)
+	// onAccountsSynced 每次 SyncToDir 完成后触发（SetAccountsSyncedHook 注入）。
+	// 不携带变更：接入配置可借此按“auths 文件是否仍存在”做一次幂等对齐——
+	// 覆盖“文件-only/缺 token 账号被删”这种池里本来就没有、不会触发 removed 的情况。
+	onAccountsSynced func()
 	// persistFails 本地 state.json 连续落盘失败计数（仅 saveLocked 在持锁下读写，无需 atomic）。
 	// 用于落盘失败的日志节流：首败/每 N 次提醒/恢复各打一条，避免磁盘满时刷屏。
 	persistFails int
@@ -373,6 +377,24 @@ func (p *Pool) SetAccountsRemovedHook(fn func([]RemovedAccount)) {
 	p.mu.Unlock()
 }
 
+// SetAccountsSyncedHook 注册「账号池已与目录对齐」回调（每次 SyncToDir 后）。
+// 回调在池锁之外执行；用于让接入配置按“文件是否仍存在”做幂等对齐。
+func (p *Pool) SetAccountsSyncedHook(fn func()) {
+	p.mu.Lock()
+	p.onAccountsSynced = fn
+	p.mu.Unlock()
+}
+
+// fireAccountsSynced 在锁外触发同步完成回调。
+func (p *Pool) fireAccountsSynced() {
+	p.mu.RLock()
+	fn := p.onAccountsSynced
+	p.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // fireAccountsRemoved 在锁外触发离池回调（空列表不触发）。
 func (p *Pool) fireAccountsRemoved(removed []RemovedAccount) {
 	if len(removed) == 0 {
@@ -417,6 +439,7 @@ func (p *Pool) SyncToDir(auths []*auth.Auth) {
 	p.mu.Unlock()
 	p.fireAccountsAdded(added)
 	p.fireAccountsRemoved(removed)
+	p.fireAccountsSynced()
 }
 
 // upsertLocked 更新或插入单个账号；已存在则只换凭证、保留 credits/cooling 状态。

@@ -3,6 +3,7 @@ package accesssync
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -74,7 +75,7 @@ func TestReconcileAccountsAndModels(t *testing.T) {
 		statuses: []pool.Status{{UID: "u2", Realm: "cn"}},
 		auths:    map[string]*auth.Auth{"u2": {UID: "u2"}},
 	}
-	r := New(st, p, &fakeProber{models: map[string][]string{"u2": {"a", "c"}}})
+	r := New(st, p, &fakeProber{models: map[string][]string{"u2": {"a", "c"}}}, "")
 	r.Reconcile([]pool.RemovedAccount{{UID: "u1", Realm: "cn"}})
 
 	keys := st.List()
@@ -103,6 +104,30 @@ func TestReconcileAccountsAndModels(t *testing.T) {
 	}
 }
 
+// 文件还在但缺 accessToken（不在池里）→ 不裁剪接入配置；文件真删除后才裁。
+func TestReconcileKeepsFileWithoutToken(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "workbuddy-u1.json")
+	if err := os.WriteFile(path, []byte(`{"uid":"u1","nickname":"待重新接码"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := newStore(t, accesskey.Input{
+		Name: "k", Realm: "cn", Accounts: []string{"u1"}, Models: []string{"cn:a"},
+	})
+	r := New(st, &fakePool{}, &fakeProber{}, dir)
+	r.Reconcile(nil)
+	if got := st.List()[0]; len(got.Accounts) != 1 || got.Accounts[0] != "u1" {
+		t.Fatalf("缺 token 但文件存在不应裁剪: %+v", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	r.Reconcile(nil)
+	if got := st.List()[0]; len(got.Accounts) != 0 {
+		t.Fatalf("文件删除后应裁剪: %+v", got)
+	}
+}
+
 // 探测失败：无法确认剩余账号能力，保留原 models（宁可不裁，不误删）。
 func TestReconcileProbeFailureKeepsModels(t *testing.T) {
 	st, _ := newStore(t, accesskey.Input{
@@ -112,7 +137,7 @@ func TestReconcileProbeFailureKeepsModels(t *testing.T) {
 		statuses: []pool.Status{{UID: "u2", Realm: "cn"}},
 		auths:    map[string]*auth.Auth{"u2": {UID: "u2"}},
 	}
-	r := New(st, p, &fakeProber{errors: map[string]error{"u2": errors.New("upstream down")}})
+	r := New(st, p, &fakeProber{errors: map[string]error{"u2": errors.New("upstream down")}}, "")
 	r.Reconcile([]pool.RemovedAccount{{UID: "u1", Realm: "cn"}})
 	got := st.List()[0]
 	if len(got.Accounts) != 1 || len(got.Models) != 2 {
@@ -125,7 +150,7 @@ func TestReconcileNoRemainingKeepsModels(t *testing.T) {
 	st, _ := newStore(t, accesskey.Input{
 		Name: "k", Realm: "cn", Accounts: []string{"u1"}, Models: []string{"cn:a"},
 	})
-	r := New(st, &fakePool{}, &fakeProber{})
+	r := New(st, &fakePool{}, &fakeProber{}, "")
 	r.Reconcile([]pool.RemovedAccount{{UID: "u1", Realm: "cn"}})
 	got := st.List()[0]
 	if len(got.Accounts) != 0 || len(got.Models) != 1 {
@@ -143,7 +168,7 @@ func TestReconcileStartupAccountsOnly(t *testing.T) {
 	})
 	p := &fakePool{statuses: []pool.Status{{UID: "u1", Realm: "cn"}}, auths: map[string]*auth.Auth{"u1": {UID: "u1"}}}
 	prober := &fakeProber{models: map[string][]string{"u1": {"a"}}}
-	r := New(st, p, prober)
+	r := New(st, p, prober, "")
 	r.Reconcile(nil)
 	got := st.List()[0]
 	if len(got.Accounts) != 1 || got.Accounts[0] != "u1" || len(got.Models) != 1 {

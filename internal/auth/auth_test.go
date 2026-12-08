@@ -304,6 +304,38 @@ func TestFindFilesByUID(t *testing.T) {
 	if got, _ := FindFilesByUID(dir, ""); len(got) != 0 {
 		t.Fatalf("空 uid 应返回空: %v", got)
 	}
+
+	// ScanFiles 必须保留“文件还在但缺 token”的条目（u3），供账号页告警；
+	// accesssync 也用它判断“文件还在 → 不裁接入配置”。
+	entries, err := ScanFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundU3 := false
+	for _, e := range entries {
+		if e.UID == "u3" {
+			foundU3 = true
+			if e.ParseErr == nil {
+				t.Error("u3 缺 accessToken，ScanFiles 应带 ParseErr")
+			}
+			if e.Realm != "cn" {
+				t.Errorf("u3 realm=%q want cn", e.Realm)
+			}
+		}
+	}
+	if !foundU3 {
+		t.Fatalf("ScanFiles 未保留缺 token 的 u3: %+v", entries)
+	}
+	ids, err := UIDsWithFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ids["u1"] || !ids["u3"] {
+		t.Errorf("UIDsWithFiles=%v，应包含 u1/u3", ids)
+	}
+	if ids["u2"] {
+		t.Error("坏 JSON 无 UID，不应进入 UIDsWithFiles")
+	}
 }
 
 // TestAuthFileGlobUnification (P2-10, 发现 10)：网关 LoadDir 与 cmd 运维工具

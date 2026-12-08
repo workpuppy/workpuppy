@@ -64,3 +64,16 @@ func TestNilRemovedHookIsNoop(t *testing.T) {
 		t.Fatalf("账号未移除: %+v", p.List())
 	}
 }
+
+// SyncToDir 每次完成都触发 synced 回调（含“池里本来没有”的文件-only 删除场景）。
+func TestAccountsSyncedHook(t *testing.T) {
+	p := New("")
+	n := 0
+	p.SetAccountsSyncedHook(func() { n++ })
+	p.SyncToDir([]*auth.Auth{{UID: "u1"}})
+	p.SyncToDir([]*auth.Auth{{UID: "u1"}})
+	p.SyncToDir([]*auth.Auth{})
+	if n != 3 {
+		t.Fatalf("synced 回调次数=%d want 3", n)
+	}
+}

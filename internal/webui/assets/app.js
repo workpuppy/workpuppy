@@ -919,12 +919,23 @@ async function loadAccounts() {
       return el('tr', {}, [
         // 第一列（昵称）可点：打开该账号的近 7/15/30 天积分曲线弹窗。
         // 没有昵称时按钮显示「–」，仍可点（data-chart-uid 带的是真 uid）。
+        // token 缺失/过期时昵称前加 ⚠️，悬停说明需要重新扫码/接码。
         el('td', {}, [el('button', {
           class: 'btn btn-link btn-sm p-0',
-          text: a.nickname || '–',
-          title: '点击查看近 7 / 15 / 30 天积分曲线',
+          title: a.token_warning
+            ? (a.token_warning_reason || 'Token 可能失效，需要重新扫码或接码')
+            : '点击查看近 7 / 15 / 30 天积分曲线',
           attrs: { type: 'button', 'data-chart-uid': a.uid },
-        })]),
+        }, [
+          a.token_warning
+            ? el('span', {
+              class: 'me-1',
+              text: '⚠️',
+              title: a.token_warning_reason || 'Token 可能失效，需要重新扫码或接码',
+            })
+            : null,
+          el('span', { text: a.nickname || '–' }),
+        ])]),
         el('td', { class: 'font-monospace small', text: a.uid }),
         el('td', { text: realmText(a.realm) }),
         // 顺序固定：在线状态 → 签到状态 → 领养（猫）状态。
@@ -1304,8 +1315,9 @@ function renderAccessPickers() {
       (a.nickname || '').toLowerCase().includes(accKw) ||
       (a.uid || '').toLowerCase().includes(accKw))
     .map((a) => accessPickRow(
-      'account', a.uid, a.nickname || a.uid,
-      a.uid + ' · ' + realmText(a.realm) + (a.disabled ? ' · 已禁用' : ''),
+      'account', a.uid, (a.token_warning ? '⚠️ ' : '') + (a.nickname || a.uid),
+      a.uid + ' · ' + realmText(a.realm) + (a.disabled ? ' · 已禁用' : '') +
+        (a.token_warning ? ' · Token 可能失效，需重新扫码/接码' : ''),
       d.accounts.has(a.uid), a.disabled,
     ));
   $('#akAccountList').replaceChildren(...(accRows.length ? accRows : [el('div', {

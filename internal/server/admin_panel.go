@@ -53,6 +53,10 @@ type adminAccount struct {
 	Weight        float64 `json:"weight,omitempty"`
 	InPool        bool    `json:"in_pool"`
 	Checkinable   bool    `json:"checkinable"`
+	// TokenWarning 账号文件还在，但 accessToken 缺失/过期/文件不完整；只在 UI 显示
+	// ⚠️ 并保留接入配置，不从池/配置里裁掉（用户重新扫码或接码后可恢复）。
+	TokenWarning       bool   `json:"token_warning,omitempty"`
+	TokenWarningReason string `json:"token_warning_reason,omitempty"`
 }
 
 // adminAccounts GET /admin/accounts —— 账号全量清单（含未入池的凭证文件）。
@@ -101,6 +105,13 @@ func (h *Handler) adminAccounts(w http.ResponseWriter, r *http.Request) {
 		row.InPool = st != nil && !row.Disabled && !row.Cooling
 		// Checkinable：签到只看凭证是否可用（冷却中的号照常签到，这是既有语义）。
 		row.Checkinable = row.HasCredential && row.CanRefresh && !row.Disabled
+		if !row.HasCredential {
+			row.TokenWarning = true
+			row.TokenWarningReason = "账号缺少 accessToken，需要重新扫码或接码"
+		} else if row.ExpiresAt > 0 && row.RemainingSec <= 0 {
+			row.TokenWarning = true
+			row.TokenWarningReason = "accessToken 可能已过期，需要重新扫码或接码"
+		}
 		out = append(out, row)
 	}
 
@@ -118,6 +129,36 @@ func (h *Handler) adminAccounts(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				add(a, nil)
+				seen[a.UID] = true
+			}
+		}
+		// 文件还在但 Parse 不完整（缺 accessToken/坏 JSON 但能读 UID）：也要列出并在
+		// 昵称前显示 ⚠️；它们不在池里，但接入配置引用不应被裁掉。
+		if entries, err := auth.ScanFiles(h.cfg.AuthDir); err == nil {
+			for _, e := range entries {
+				if seen[e.UID] || e.ParseErr == nil {
+					continue
+				}
+				row := adminAccount{
+					TokenWarning:       true,
+					TokenWarningReason: "账号文件不完整或缺少 accessToken，需要重新扫码或接码",
+				}
+				row.Status.UID = e.UID
+				row.Status.Realm = e.Realm
+				row.Nickname = e.Nickname
+				row.HasCredential = strings.TrimSpace(e.AccessToken) != ""
+				row.CanRefresh = strings.TrimSpace(e.RefreshToken) != ""
+				row.InPool = false
+				row.Checkinable = false
+				row.ExpiresAt = e.ExpiresAt
+				if e.ExpiresAt > 0 {
+					row.RemainingSec = e.ExpiresAt - now.Unix()
+					if row.RemainingSec <= 0 {
+						row.TokenWarningReason = "accessToken 可能已过期，需要重新扫码或接码"
+					}
+				}
+				out = append(out, row)
+				seen[e.UID] = true
 			}
 		}
 	}
