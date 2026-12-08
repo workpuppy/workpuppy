@@ -303,6 +303,7 @@ func NewHandler(cfg Config) *Handler {
 	// 概览页轮询用的聚合快照（status + credits，只读内存/落盘缓存，不碰上游）。
 	h.mux.HandleFunc("GET /admin/overview", h.withAdminAuth(h.adminOverview))
 	h.mux.HandleFunc("POST /admin/accounts/{uid}/disable", h.withAdminAuth(h.adminAccountDisable))
+	h.mux.HandleFunc("DELETE /admin/accounts/{uid}", h.withAdminAuth(h.adminAccountDelete))
 	h.mux.HandleFunc("POST /admin/accounts/{uid}/enable", h.withAdminAuth(h.adminAccountEnable))
 	h.mux.HandleFunc("POST /admin/accounts/{uid}/refresh-risk", h.withAdminAuth(h.adminRefreshRisk))
 	h.mux.HandleFunc("POST /admin/accounts/{uid}/refresh-risk/clear", h.withAdminAuth(h.adminClearRefreshRisk))

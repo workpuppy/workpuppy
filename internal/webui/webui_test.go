@@ -606,6 +606,7 @@ func TestAccessMappingWiring(t *testing.T) {
 		"data-ak-kind", "accessKeyMask",
 		"copyText", "showAccessKeyModal", "hideAccessKeyModal", "refreshAccessOptions",
 		"点击复制完整 Key", "已复制完整 Key", `sk-[A-Za-z0-9]{32,61}`, "总长度不超过 64",
+		"action === 'delete'", "永久删除账号",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("app.js 缺少 %s（接入交互）", want)

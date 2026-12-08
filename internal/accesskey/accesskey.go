@@ -623,6 +623,47 @@ func (s *Store) saveLocked() error {
 	return nil
 }
 
+// Prune 对每把 key 执行裁剪回调，并把变更一次性原子落盘。
+//
+// 与 Update 的区别：裁剪是**系统维护**而非用户编辑，允许把 accounts/models 裁成空
+// （key 保持启用但不可用），因此不跑 validateInput。回调在写锁内执行，必须只做
+// 内存筛选、不能访问网络/长时间阻塞；需要探测上游时先在外面算好删除集合。
+// 保存失败会回滚整批修改，避免内存与文件不一致。
+func (s *Store) Prune(fn func(Key) (Key, bool)) ([]Key, error) {
+	if fn == nil {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	backup := make(map[string]Key, len(s.keys))
+	for id, k := range s.keys {
+		backup[id] = k
+	}
+	now := time.Now().UTC()
+	changed := make([]Key, 0)
+	for id, cur := range s.keys {
+		next, ok := fn(cur)
+		if !ok {
+			continue
+		}
+		next.ID = cur.ID
+		next.Key = cur.Key
+		next.CreatedAt = cur.CreatedAt
+		next.UpdatedAt = now
+		s.keys[id] = next
+		changed = append(changed, next)
+	}
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	if err := s.saveLocked(); err != nil {
+		s.keys = backup
+		return nil, err
+	}
+	sort.Slice(changed, func(i, j int) bool { return changed[i].ID < changed[j].ID })
+	return changed, nil
+}
+
 // sortedLocked 与 List 同序，供落盘输出稳定（diff 友好）。调用方必须已持锁。
 func (s *Store) sortedLocked() []Key {
 	out := make([]Key, 0, len(s.keys))

@@ -913,6 +913,7 @@ async function loadAccounts() {
         a.resting
           ? actionBtn('恢复', 'outline-success', a.uid, 'unrest')
           : actionBtn('休养', 'outline-secondary', a.uid, 'rest', a.disabled || !a.in_pool),
+        actionBtn('删除', 'danger', a.uid, 'delete'),
 
       ]);
       return el('tr', {}, [
@@ -971,6 +972,11 @@ async function doAccountAction(uid, action) {
     } else if (action === 'enable') {
       await api('/admin/accounts/' + encodeURIComponent(uid) + '/enable', { method: 'POST', body: {} });
       toast(uid + ' 已启用（手动/系统禁用一并解除）', 'success');
+    } else if (action === 'delete') {
+      if (!confirm('永久删除账号 ' + uid + '？\n\n会删除 auths 目录下的账号文件、立即移出内存池，' +
+        '并从接入配置中同步移除该账号（账号的定时任务也会停止）。此操作不可恢复。')) return;
+      const r = await api('/admin/accounts/' + encodeURIComponent(uid), { method: 'DELETE' });
+      toast('已删除 ' + uid + '（' + (r.removed_files || []).length + ' 个文件）', 'success');
     }
     loadAccounts();
   } catch (e) {
@@ -1087,10 +1093,7 @@ function accessKeyMask(k) {
 function accessAccountSummary(k) {
   if (k.all_accounts) return '全部';
   const realm = k.realm || 'cn';
-  const n = (k.accounts || []).filter((uid) => {
-    const r = accountRealm(uid);
-    return !r || r === realm;
-  }).length;
+  const n = (k.accounts || []).filter((uid) => accountRealm(uid) === realm).length;
   return n + ' 个';
 }
 

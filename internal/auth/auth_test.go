@@ -265,6 +265,47 @@ func TestLoadDirDuplicateUIDWarning(t *testing.T) {
 	}
 }
 
+// FindFilesByUID 只提取 UID，不要求凭证完整：坏文件/嵌套/扁平/BOM 都能定位。
+func TestFindFilesByUID(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("workbuddy-u1.json", `{"auth":{"accessToken":"at"},"account":{"uid":"u1"}}`)
+	write("workbuddy-u1-dup.json", `{"uid":"u1","accessToken":"at"}`)
+	write("workbuddy-broken.json", `{"account":{"uid":"u2"},`) // 坏 JSON，不参与定位
+	write("workbuddy-bom.json", "\ufeff{\"account\":{\"uid\":\"u3\"}}")
+	write("other.json", `{"uid":"u1"}`) // 不在 AuthFileGlob 内
+
+	got, err := FindFilesByUID(dir, "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("u1 files=%v want 2（嵌套+扁平）", got)
+	}
+	got, err = FindFilesByUID(dir, "u2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("坏 JSON 不应定位到 u2: %v", got)
+	}
+	got, err = FindFilesByUID(dir, "u3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("BOM 文件应定位到 u3: %v", got)
+	}
+	if got, _ := FindFilesByUID(dir, ""); len(got) != 0 {
+		t.Fatalf("空 uid 应返回空: %v", got)
+	}
+}
+
 // TestAuthFileGlobUnification (P2-10, 发现 10)：网关 LoadDir 与 cmd 运维工具
 // （signin/credit/trial）此前用两套 glob——workbuddy*.json vs workbuddy-*.json，
 // 不带连字符的文件（如 workbuddy_new.json）被网关加载却被运维工具跳过。

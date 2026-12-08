@@ -3,6 +3,7 @@
 package pool
 
 import (
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,6 +77,10 @@ type Pool struct {
 	// 给新号补当天的签到与猫猫旅行——注意回调**必须在池锁之外**触发，否则回调里
 	// 读池（scheduler 要 List/CheckedInToday）会自死锁。
 	onAccountsAdded func(uids []string)
+	// onAccountsRemoved 「账号离池」回调（SetAccountsRemovedHook 注入；nil = 不通知）。
+	// 文件被删除/解析失败导致 SyncToDir 剔除账号时触发；接入配置据此同步移除已失效
+	// 的账号引用。与新增回调一样必须在锁外触发，且携带离池时的 realm（离池后查不到）。
+	onAccountsRemoved func([]RemovedAccount)
 	// persistFails 本地 state.json 连续落盘失败计数（仅 saveLocked 在持锁下读写，无需 atomic）。
 	// 用于落盘失败的日志节流：首败/每 N 次提醒/恢复各打一条，避免磁盘满时刷屏。
 	persistFails int
@@ -355,9 +360,36 @@ func (p *Pool) fireAccountsAdded(uids []string) {
 	}
 }
 
+// RemovedAccount 离池账号（带离池时的 realm，供接入配置决定哪些 key 的模型需要复核）。
+type RemovedAccount struct {
+	UID   string
+	Realm string
+}
+
+// SetAccountsRemovedHook 注册「账号离池」回调（本批被剔除的账号）。
+func (p *Pool) SetAccountsRemovedHook(fn func([]RemovedAccount)) {
+	p.mu.Lock()
+	p.onAccountsRemoved = fn
+	p.mu.Unlock()
+}
+
+// fireAccountsRemoved 在锁外触发离池回调（空列表不触发）。
+func (p *Pool) fireAccountsRemoved(removed []RemovedAccount) {
+	if len(removed) == 0 {
+		return
+	}
+	p.mu.RLock()
+	fn := p.onAccountsRemoved
+	p.mu.RUnlock()
+	if fn != nil {
+		fn(removed)
+	}
+}
+
 // SyncToDir 用最新扫描结果对齐池：新账号加入、消失的账号剔除（状态保留）。
 // 剔除结果持久化回 state.json，避免已删账号在下次启动时被 load() 复活。
-// 新增的 UID 会触发「新账号入池」回调（见 SetAccountsAddedHook）。
+// 新增的 UID 会触发「新账号入池」回调（见 SetAccountsAddedHook）；
+// 被剔除的 UID 会触发「账号离池」回调（见 SetAccountsRemovedHook）。
 func (p *Pool) SyncToDir(auths []*auth.Auth) {
 	added := make([]string, 0, len(auths))
 	p.mu.Lock()
@@ -370,17 +402,21 @@ func (p *Pool) SyncToDir(auths []*auth.Auth) {
 		p.upsertLocked(a)
 	}
 	changed := false
-	for uid := range p.byUID {
+	var removed []RemovedAccount
+	for uid, e := range p.byUID {
 		if !seen[uid] {
+			removed = append(removed, RemovedAccount{UID: uid, Realm: e.a.Realm()})
 			delete(p.byUID, uid)
 			changed = true
 		}
 	}
+	sort.Slice(removed, func(i, j int) bool { return removed[i].UID < removed[j].UID })
 	if changed {
 		p.saveLocked()
 	}
 	p.mu.Unlock()
 	p.fireAccountsAdded(added)
+	p.fireAccountsRemoved(removed)
 }
 
 // upsertLocked 更新或插入单个账号；已存在则只换凭证、保留 credits/cooling 状态。

@@ -3,6 +3,7 @@
 package auth
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -427,6 +428,47 @@ func NewFromLogin(uid, enterpriseID, nickname, accessToken, refreshToken, domain
 // workbuddy_new.json）被网关加载却被运维工具跳过，排障口径对不上
 // （审查发现 10）。
 const AuthFileGlob = "workbuddy*.json"
+
+// FindFilesByUID 返回 dir 下 UID 匹配的全部 auth 文件（可能 0/1/多份）。
+//
+// 与 LoadDir 不同：这里只提取 UID，不要求 accessToken 等凭证字段完整。账号页的
+// 「删除」需要在凭证损坏时也能定位到文件；删除后再由 LoadDir/SyncToDir 正常剔除池。
+// 同时兼容嵌套形（account.uid）与扁平形（顶层 uid）以及 UTF-8 BOM。
+func FindFilesByUID(dir, uid string) ([]string, error) {
+	if strings.TrimSpace(uid) == "" {
+		return nil, nil
+	}
+	files, err := LoadAuthFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, 1)
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+		var probe struct {
+			Account struct {
+				UID string `json:"uid"`
+			} `json:"account"`
+			UID string `json:"uid"`
+		}
+		if err := json.Unmarshal(raw, &probe); err != nil {
+			continue
+		}
+		got := probe.Account.UID
+		if got == "" {
+			got = probe.UID
+		}
+		if got == uid {
+			out = append(out, f)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
 
 // LoadAuthFiles 返回 dir 下按 AuthFileGlob 匹配的 auth 文件清单（已排序）。
 // 供 cmd 运维工具复用：只列文件、不解析不迁移（LoadDir 才做 backfill 等副作用），

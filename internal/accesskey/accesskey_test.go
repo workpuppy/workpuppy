@@ -467,6 +467,54 @@ func writeKeyFile(t *testing.T, path string, keys ...Key) {
 	}
 }
 
+// Prune 允许把账号/模型裁成空（系统维护，不走保存校验），并一次落盘。
+func TestPrune(t *testing.T) {
+	st, path := newTempStore(t)
+	a, err := st.Create(Input{Name: "a", Secret: testSecret("prune-a"), Accounts: []string{"u1", "u2"}, Models: []string{"cn:m1", "cn:m2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := st.Prune(func(k Key) (Key, bool) {
+		if k.ID != a.ID {
+			return k, false
+		}
+		k.Accounts = []string{"u1"}
+		k.Models = []string{"cn:m1"}
+		return k, true
+	})
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if len(changed) != 1 || changed[0].ID != a.ID {
+		t.Fatalf("changed=%+v", changed)
+	}
+	got, _ := st.Get(a.ID)
+	if len(got.Accounts) != 1 || got.Accounts[0] != "u1" || len(got.Models) != 1 || got.Models[0] != "cn:m1" {
+		t.Fatalf("pruned=%+v", got)
+	}
+	// 重新加载确认已落盘。
+	st2 := New(path)
+	if err := st2.Load(); err != nil {
+		t.Fatal(err)
+	}
+	got2, _ := st2.Get(a.ID)
+	if len(got2.Accounts) != 1 || len(got2.Models) != 1 {
+		t.Fatalf("reload pruned=%+v", got2)
+	}
+
+	// 裁成空是允许的（key 保持启用但不可用）。
+	if _, err := st.Prune(func(k Key) (Key, bool) {
+		k.Accounts = []string{}
+		k.Models = []string{}
+		return k, true
+	}); err != nil {
+		t.Fatalf("prune to empty should be allowed: %v", err)
+	}
+	if got, _ := st.Get(a.ID); len(got.Accounts) != 0 || len(got.Models) != 0 {
+		t.Fatalf("empty prune=%+v", got)
+	}
+}
+
 // 停用的 key 仍然能被 Lookup 找到，由调用方按 Enabled 拒绝（便于管理面回显）。
 func TestDisabledKeyStillLookupable(t *testing.T) {
 	st, _ := newTempStore(t)
