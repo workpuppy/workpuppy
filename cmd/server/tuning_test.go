@@ -236,7 +236,7 @@ func TestUnknownKeysReported(t *testing.T) {
 	  "listen": ":7863",
 	  "schedule": {"checkin_hours": [10, 14], "checkin_time": ["09:30"]},
 	  "pool": {"expiring_soon": "24h", "max_in_flight": 4},
-	  "admin": {"password_length": 20},
+	  "admin": {"password_length": 20, "password": "sha256x10$salt$hash"},
 	  "proxies": {"hk": "http://127.0.0.1:7890"},
 	  "typo_key": 1
 	}`
@@ -269,6 +269,13 @@ func TestUnknownKeysReported(t *testing.T) {
 	for _, k := range got {
 		if strings.HasPrefix(k, "proxies") {
 			t.Errorf("proxies 不应参与未知键检查：%q", k)
+		}
+	}
+	// admin.password 是服务端自己写回的管理密码哈希（schema 不下发、示例里也没有），
+	// 绝不能误报成"未知键"——初始化过密码的部署每次启动都会中这一枪。
+	for _, k := range got {
+		if k == "admin.password" {
+			t.Errorf("admin.password 是服务端管理的键，不应判为未知：%v", got)
 		}
 	}
 	// 正常键不误报

@@ -19,6 +19,13 @@ import (
 //   - proxies: 线路名 → 地址，名字随用户定义
 var freeFormSections = map[string]bool{"proxies": true}
 
+// serverManagedPaths 由**服务端自己写回** config.json、但故意不放进默认配置/schema 的键。
+//
+//   - admin.password：管理密码哈希。SetPassword 写入；schema 不下发（永远不给前端看），
+//     默认配置里也不该出现（否则示例里带个空密码字段既没意义又容易误导）。
+//     不豁免它的话，只要初始化过管理密码，每次启动都会误报「未知键」。
+var serverManagedPaths = map[string]bool{"admin.password": true}
+
 // unknownKeys 返回 raw 中"默认配置里没有"的键路径（形如 "schedule.checkin_hours"）。
 //
 // 只比较两层（段 + 一层子键）：再往下的自由结构（数组、映射）不参与，避免误报。
@@ -47,8 +54,12 @@ func unknownKeys(raw []byte) []string {
 			continue
 		}
 		for sub := range um {
+			path := k + "." + sub
+			if serverManagedPaths[path] {
+				continue // 服务端自己写的键（如 admin.password 哈希），不是拼错
+			}
 			if _, ok := km[sub]; !ok {
-				out = append(out, k+"."+sub)
+				out = append(out, path)
 			}
 		}
 	}

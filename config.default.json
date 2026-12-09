@@ -14,7 +14,7 @@
     "upstream_restriction": "45m"
   },
   "schedule": {
-    "timezone": "Asia/Shanghai",
+    "timezone": "",
     "startup_catchup": true,
     "checkin_time": [
       "09:30",

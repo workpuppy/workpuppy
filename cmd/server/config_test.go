@@ -557,22 +557,54 @@ func TestScheduleEnabledByDefault(t *testing.T) {
 	}
 }
 
-// TestScheduleTimezoneConfig 排程时区：默认 Asia/Shanghai（来自内嵌默认配置），
-// 显式配置生效，非法值在**加载期**就报错——不会静默跑在容器本地时区（Docker 默认 UTC）。
+// TestAlignProcessZone 进程时间基准对齐到排程时区：日志/横幅与任务同一时钟；
+// 跟随本地（loc==time.Local）时不动，并返回对齐前的容器时区描述供启动日志对比。
+func TestAlignProcessZone(t *testing.T) {
+	orig := time.Local
+	t.Cleanup(func() { time.Local = orig })
+
+	// ① 跟随本地：不切换，返回容器时区描述（含 TZ 环境变量）。
+	desc := alignProcessZone(time.Local)
+	if !strings.Contains(desc, "TZ=") {
+		t.Errorf("返回的容器时区描述不完整：%q", desc)
+	}
+	if time.Local != orig {
+		t.Error("跟随本地时不应改动 time.Local")
+	}
+
+	// ② 显式时区：切换 time.Local，返回值仍是**对齐前**的描述。
+	sh, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatalf("load Asia/Shanghai: %v", err)
+	}
+	if got := alignProcessZone(sh); got != desc {
+		t.Errorf("显式时区时返回值 = %q want %q（对齐前）", got, desc)
+	}
+	if time.Local != sh {
+		t.Errorf("time.Local = %v want Asia/Shanghai", time.Local)
+	}
+
+	// ③ nil 安全：不 panic、不改动。
+	if got := alignProcessZone(nil); got == "" {
+		t.Error("nil 时也应返回容器时区描述")
+	}
+	if time.Local != sh {
+		t.Error("nil 时不应改动 time.Local")
+	}
+}
+
+// TestScheduleTimezoneConfig 排程时区：默认**不指定**（跟随容器/宿主机时区），
+// 显式配置生效，非法值在**加载期**就报错（不静默回落到别的时区）。
 func TestScheduleTimezoneConfig(t *testing.T) {
 	c := Default()
 	if err := c.normalize(); err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
-	if c.Schedule.Timezone != "Asia/Shanghai" {
-		t.Fatalf("默认 schedule.timezone = %q want Asia/Shanghai", c.Schedule.Timezone)
+	if c.Schedule.Timezone != "" {
+		t.Fatalf("默认 schedule.timezone = %q want 空（跟随本地时区）", c.Schedule.Timezone)
 	}
-	if c.Schedule.Location == nil || c.Schedule.Location.String() != "Asia/Shanghai" {
-		t.Fatalf("默认 Location = %v want Asia/Shanghai", c.Schedule.Location)
-	}
-	// 北京 09:00 == UTC 01:00（固定 +8，无夏令时）。
-	if _, off := time.Date(2026, 9, 11, 9, 0, 0, 0, c.Schedule.Location).Zone(); off != 8*3600 {
-		t.Errorf("默认时区偏移 = %d 秒 want 28800", off)
+	if c.Schedule.Location != time.Local {
+		t.Fatalf("默认 Location = %v want time.Local", c.Schedule.Location)
 	}
 
 	dir := t.TempDir()

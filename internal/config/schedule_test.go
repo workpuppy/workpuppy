@@ -217,37 +217,32 @@ func TestBalanceRefreshIntervalBounds(t *testing.T) {
 	}
 }
 
-// TestDefaultScheduleTimezone 排程默认时区 = Asia/Shanghai（GMT+8）：
-// 定时任务的时刻是人的作息，不能被容器 TZ（Docker 默认 UTC）带偏 8 小时。
+// TestDefaultScheduleTimezone 默认**不指定**时区：跟随进程本地时区（容器 TZ /
+// 宿主机 /etc/localtime），代码与默认配置都不硬编码任何地区。
 func TestDefaultScheduleTimezone(t *testing.T) {
 	s := DefaultSchedule()
-	if s.Timezone != DefaultTimezone {
-		t.Fatalf("默认 timezone = %q want %q（config.default.json 里应有该键）", s.Timezone, DefaultTimezone)
+	if s.Timezone != "" {
+		t.Fatalf("默认 timezone = %q want 空（跟随本地时区）", s.Timezone)
 	}
 	if err := s.Normalize(); err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
-	if s.Location == nil {
-		t.Fatal("Normalize 后 Location 不应为空")
+	if s.Location != time.Local {
+		t.Fatalf("Location = %v want time.Local（跟随容器/宿主机）", s.Location)
 	}
-	if s.Location.String() != "Asia/Shanghai" {
-		t.Fatalf("Location = %q want Asia/Shanghai", s.Location.String())
-	}
-	// 北京时间 09:00 == UTC 01:00（无夏令时，固定 +8）。
-	_, offset := time.Date(2026, 9, 11, 9, 0, 0, 0, s.Location).Zone()
-	if offset != 8*3600 {
-		t.Fatalf("偏移 = %d 秒 want 28800（GMT+8）", offset)
+	// 空值不被回填成具体地区名，保留"未指定"这一事实。
+	if s.Timezone != "" {
+		t.Fatalf("Normalize 不应回填时区名：%q", s.Timezone)
 	}
 }
 
-// TestParseTimezone 时区写法：IANA 名 / 固定偏移 / Local / 空（= 默认）。
+// TestParseTimezone 时区写法：IANA 名 / 固定偏移 / Local / 空（= 跟随本地）。
 func TestParseTimezone(t *testing.T) {
 	cases := []struct {
 		raw    string
 		want   string // Location.String()，空 = 只校验偏移
 		offset int    // 秒；0 表示不校验
 	}{
-		{"", "Asia/Shanghai", 8 * 3600},
 		{"Asia/Shanghai", "Asia/Shanghai", 8 * 3600},
 		{"  Asia/Shanghai  ", "Asia/Shanghai", 8 * 3600},
 		{"UTC", "UTC", 0},
@@ -273,8 +268,11 @@ func TestParseTimezone(t *testing.T) {
 			}
 		}
 	}
-	if loc, err := ParseTimezone("local"); err != nil || loc != time.Local {
-		t.Errorf(`"local" → %v, %v want time.Local`, loc, err)
+	// 空 与 "local" 都表示"跟随进程本地时区"。
+	for _, raw := range []string{"", "   ", "local", "LOCAL"} {
+		if loc, err := ParseTimezone(raw); err != nil || loc != time.Local {
+			t.Errorf("%q → %v, %v want time.Local", raw, loc, err)
+		}
 	}
 	// 不认识的时区必须报错，不静默回落（否则用户以为改生效了）。
 	if _, err := ParseTimezone("Mars/Olympus"); err == nil {
@@ -285,15 +283,18 @@ func TestParseTimezone(t *testing.T) {
 	}
 }
 
-// TestNormalizeTimezone 归一化：空 → 默认值；显式值原样保留；非法值让加载失败。
+// TestNormalizeTimezone 归一化：空 = 跟随本地（不回填地区名）；显式值原样保留；非法值让加载失败。
 func TestNormalizeTimezone(t *testing.T) {
 	s := DefaultSchedule()
 	s.Timezone = ""
 	if err := s.Normalize(); err != nil {
-		t.Fatalf("空时区应回落默认而不是报错：%v", err)
+		t.Fatalf("空时区应跟随本地时区而不是报错：%v", err)
 	}
-	if s.Timezone != DefaultTimezone {
-		t.Errorf("空时区归一化后 = %q want %q", s.Timezone, DefaultTimezone)
+	if s.Timezone != "" {
+		t.Errorf("空时区不应被回填成具体地区：%q", s.Timezone)
+	}
+	if s.Location != time.Local {
+		t.Errorf("空时区应解析成 time.Local，实际 %v", s.Location)
 	}
 
 	s2 := DefaultSchedule()

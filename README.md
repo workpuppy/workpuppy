@@ -240,11 +240,11 @@ key 明文保存在 `data/access-keys.json`（0600），升级/重启都不会�
 ### `schedule` —— 定时任务与账号节奏
 
 **执行时刻**：六类任务各一组，值是 `"HH:MM"` 字符串数组（24 小时制，可精确到分，可配多个）。
-**这些时刻按 `timezone` 解释**，不是容器的本地时区（Docker 默认 `TZ=UTC`，不设的话"早上 9 点签到"会变成北京时间 17:00 才跑）。
+**这些时刻按 `timezone` 解释**。默认 `timezone` 为**空**＝跟随容器/宿主机时区；Docker 容器默认 `TZ=UTC`（宿主机时区不会自动带进来），所以要让"09:30 签到"落在北京时间，需要给容器设置 `TZ=Asia/Shanghai`（仓库 `docker-compose.yml` 已内置），或在 `timezone` 里显式写 `Asia/Shanghai`。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `timezone` | `"Asia/Shanghai"` | 排程时区：所有 `*_time` 按它解释。取值 `IANA 名`（`Asia/Shanghai`/`UTC`）、固定偏移（`UTC+8`/`GMT-5`/`+05:30`）或 `Local`（跟随容器 TZ）。非法值加载期报错。注：**上游自然日**（签到幂等/连登奖励）由上游按 CST 判定，与此项无关 |
+| `timezone` | `""` | 排程时区：所有 `*_time` 按它解释。**空 = 跟随容器 TZ / 宿主机 `/etc/localtime`**；显式值支持 `IANA 名`（`Asia/Shanghai`/`UTC`）、固定偏移（`UTC+8`/`GMT-5`/`+05:30`）或 `Local`。非法值加载期报错。显式指定时，**进程日志时间也会对齐到该时区**（日志与任务同一时钟）；跟随本地时日志就是容器时间。注：**上游自然日**（签到幂等/连登奖励）由上游按 CST 判定，与此项无关 |
 
 | 键 | 默认 | 任务 |
 |---|---|---|
@@ -450,7 +450,7 @@ key 明文保存在 `data/access-keys.json`（0600），升级/重启都不会�
 | ~~`WP_ADMIN_PASSWORD`~~ | **已移除**：管理密码改为页面首次初始化，哈希存在 `data/config.json` |
 | `WP_TASK_SPREAD` | 临时覆盖 `schedule.spread_window`（`"0"` 关闭），排障用 |
 | `WP_TASK_BIN_DIR` | `school_bin` / `task_runner` 等辅助二进制的目录 |
-| `TZ` | 容器时区（建议 `Asia/Shanghai`） |
+| `TZ` | 容器时区（**强烈建议 `Asia/Shanghai`**）：不设则容器是 UTC，日志时间与"跟随本地"的排程时刻都会是 UTC；容器不会自动继承宿主机时区，也可改为挂载 `/etc/localtime:/etc/localtime:ro`。二进制内嵌了时区库，`TZ` 在无 tzdata 的精简镜像里同样生效 |
 
 ---
 

@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -40,6 +41,32 @@ func modelJSONPath(stateFile string) string {
 	return filepath.Join(filepath.Dir(stateFile), "model.json")
 }
 
+// alignProcessZone 把进程时间基准对齐到**生效排程时区**，返回对齐前的本地时区描述
+// （形如 `UTC+00:00，TZ=未设置`），供启动日志对比。
+//
+// 为什么要对齐：日志、启动横幅、管理页里的时间都走 time.Local，而任务时刻走
+// schedule.timezone。容器 TZ=UTC + 排程 Asia/Shanghai 时，日志显示 UTC、任务按 +8 跑，
+// 排障要一路心算 8 小时。对齐后两者同基准。
+//
+// 注意：schedule.timezone 为空（默认，跟随容器/宿主机）时 loc 就是 time.Local，
+// 本函数不改动任何东西——"从宿主机取"这条路完全由容器的 TZ / /etc/localtime 决定。
+func alignProcessZone(loc *time.Location) (hostZone string) {
+	_, off := time.Now().Zone()
+	sign := "+"
+	if off < 0 {
+		sign, off = "-", -off
+	}
+	tz := os.Getenv("TZ")
+	if tz == "" {
+		tz = "未设置"
+	}
+	hostZone = fmt.Sprintf("UTC%s%02d:%02d，TZ=%s", sign, off/3600, (off%3600)/60, tz)
+	if loc != nil && loc != time.Local {
+		time.Local = loc
+	}
+	return hostZone
+}
+
 func main() {
 	cfgPath := flag.String("config", defaultConfigPath, "path to config json（默认 data/config.json；缺失时自动生成）")
 	flag.Parse()
@@ -57,6 +84,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
+	// 进程时间基准与排程时区对齐（返回对齐前的容器时区描述，供启动日志对比）。
+	hostZone := alignProcessZone(cfg.Schedule.Location)
 
 	auths, err := auth.LoadDir(cfg.AuthDir)
 	if err != nil {
@@ -234,9 +263,14 @@ func main() {
 		SchoolDisabled:         !cfg.Schedule.SchoolEnabled,
 		CatDisabled:            !cfg.Schedule.CatEnabled,
 	})
-	// 排程时区先说清楚：所有 *_time 都按它解释，容器 TZ 不参与（Docker 默认 UTC）。
-	log.Printf("排程时区：%s（schedule.timezone；所有定时任务时刻按此时区解释，容器本地 TZ=%s）",
-		config.DescribeTimezone(cfg.Schedule.Location), time.Local.String())
+	// 排程时区先说清楚：所有 *_time 都按它解释；日志/横幅也已对齐到同一个基准
+	// （见 alignProcessZone），排查时不用再心算时差。
+	log.Printf("排程时区：%s（schedule.timezone=%q；对齐前容器时区 %s）",
+		config.DescribeTimezone(cfg.Schedule.Location), cfg.Schedule.Timezone, hostZone)
+	if _, off := time.Now().In(cfg.Schedule.Location).Zone(); off == 0 {
+		log.Printf("提示：生效时区为 UTC（容器未设置 TZ）。要按北京时间排程，给容器加 TZ=Asia/Shanghai" +
+			"（仓库 docker-compose.yml 已内置）或在 schedule.timezone 里显式指定")
+	}
 	switch {
 	case !cfg.Schedule.CheckinEnabled:
 		log.Printf("签到已禁用（schedule.checkin_enabled=false）")

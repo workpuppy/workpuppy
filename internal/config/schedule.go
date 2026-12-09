@@ -29,12 +29,13 @@ import (
 // cmd/server 与 cmd/activity 共用本结构，默认值由 DefaultSchedule 填充、
 // 缺省归一由 Normalize 完成——两命令走同一份语义，不再各自复制。
 type Schedule struct {
-	// Timezone 六类排程共用的时区：所有 *_time 时刻都按它解释——"09:00" 指
-	// **该时区的** 09:00，而不是容器本地时区（Docker 默认 UTC，会把中国的
-	// 早上 9 点签到错跑到北京时间 17:00）。
+	// Timezone 六类排程共用的时区：所有 *_time 时刻都按它解释——"09:30" 指
+	// **该时区的** 09:30。
 	//
 	// 取值：IANA 名（"Asia/Shanghai"、"UTC"）｜固定偏移（"UTC+8"、"GMT-5"、"+05:30"）｜
-	// "Local"（进程本地时区）。空 = 默认 "Asia/Shanghai"（GMT+8）。
+	// "Local"｜**空（默认）= 跟随进程本地时区**，即容器 TZ / 宿主机 /etc/localtime。
+	// 空值刻意不回填具体地区：把"跟随时区"和"显式指定 Asia/Shanghai"区分开，
+	// 容器怎么配就怎么跑（Docker 默认 TZ=UTC，需要北京时间请给容器 TZ=Asia/Shanghai）。
 	//
 	// 注意：**上游的"自然日"边界不跟这项走**——签到幂等、连登奖励、领养次数这些由
 	// 上游按 CST 判定（见 scheduler.travelDay / pool.checkinDay），与这里无关。
@@ -133,31 +134,20 @@ type Schedule struct {
 	StartupCatchup bool `json:"startup_catchup"`
 }
 
-// DefaultTimezone 排程默认时区：Asia/Shanghai（GMT+8，中国无夏令时）。
-//
-// 选它而不是容器本地时区的理由：定时任务的时刻是**人的作息**（早上 9 点签到、
-// 晚上 22 点保活），只有按北京时间解释才符合预期；而容器默认 TZ 是 UTC，
-// 同样一份 "09:00" 会变成北京时间 17:00 跑。上游本身也按 CST 刷新自然日，
-// 两者对齐后"一天的签到"与"一天的连登"落在同一个自然日里。
-const DefaultTimezone = "Asia/Shanghai"
-
 // tzOffsetRe 固定偏移写法：UTC+8 / GMT-5 / +05:30 / -0800（无夏令时地区够用）。
 var tzOffsetRe = regexp.MustCompile(`(?i)^(?:utc|gmt)?([+-])(\d{1,2})(?::?(\d{2}))?$`)
 
 // ParseTimezone 解析排程时区。
 //
-//	""        → DefaultTimezone（Asia/Shanghai）
-//	"Local"   → 进程本地时区（老行为，容器里通常就是 UTC）
+//	""        → 进程本地时区（**跟随容器 TZ / 宿主机 /etc/localtime**，不做任何地区假设）
+//	"Local"   → 同上（显式写法）
 //	IANA 名   → time.LoadLocation（时区库已随二进制内嵌，见文件头 import）
 //	"UTC+8"   → 固定偏移（LoadLocation 不认这些写法，单独解析）
 //
 // 解析不出来直接报错：静默回落会让"我明明配了时区"变成更难查的错。
 func ParseTimezone(name string) (*time.Location, error) {
 	s := strings.TrimSpace(name)
-	if s == "" {
-		s = DefaultTimezone
-	}
-	if strings.EqualFold(s, "local") {
+	if s == "" || strings.EqualFold(s, "local") {
 		return time.Local, nil
 	}
 	// "utc"/"Utc" 这类大小写变体：IANA 名区分大小写，配置里手写很容易写错，直接兜住。
@@ -286,16 +276,14 @@ func (s *Schedule) Normalize() error {
 		return fmt.Errorf("schedule.random_delay_minutes must be between 0 and 60")
 	}
 
-	// 时区：解析一次存进 Location（scheduler 直接用），空值归一成默认值，
-	// 这样管理后台/落盘文件里看到的也是真正生效的时区名。
+	// 时区：解析一次存进 Location（scheduler 直接用）。空值 = 跟随进程本地时区，
+	// **不回填成具体地区**——保留"未指定"这一事实，日志/管理后台才能区分
+	// 「显式配了 Asia/Shanghai」与「跟随容器 TZ」。
 	loc, err := ParseTimezone(s.Timezone)
 	if err != nil {
 		return fmt.Errorf("schedule.timezone: %w", err)
 	}
 	s.Location = loc
-	if strings.TrimSpace(s.Timezone) == "" {
-		s.Timezone = DefaultTimezone
-	}
 
 	for _, p := range s.schedulePairs() {
 		if len(*p.times) == 0 {
