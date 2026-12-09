@@ -1434,6 +1434,27 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			msg = s
 		}
 	}
+	if strictForced {
+		// 定点验证的失败**不是**「池里没可用号」：沿用 no_healthy_account 会让人去查
+		// 全池凭证，而真相是这一个号被上游拒/超时。这里把结论钉在账号上，并把
+		// 「已连续被拒 N/阈值」一起回给调用方（这正是账号页此前看不见的那段空窗）。
+		code = "forced_account_failed"
+		label := logfmt.Label(forcedUID, "")
+		if errors.As(lastErr, &ue) {
+			summary := "指定账号 " + label + " 本次请求失败（" + ue.Kind.String() + "）"
+			if st, ok := h.cfg.Pool.Status(forcedUID); ok && st.AuthFails > 0 {
+				th := st.AuthFailThreshold
+				if th <= 0 {
+					th = pool.SessionDeadThreshold()
+				}
+				summary += fmt.Sprintf("；上游已连续 %d/%d 次拒绝该凭证（达阈值自动禁用，账号页点「启用」可复位）", st.AuthFails, th)
+			}
+			msg = summary + "\n" + msg
+		} else {
+			// 没拿到上游原文（在途名额被抢/请求被中断/客户端断连）：不编造上游错误。
+			msg = "指定账号 " + label + " 未能完成本次请求（在途名额被并发占用或请求被中断），稍后重试"
+		}
+	}
 	writeOpenAIErrorHint(w, status, code, msg, hint)
 	st.status = status
 }

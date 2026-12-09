@@ -807,6 +807,25 @@ function statusBadge(a) {
   return el('span', { class: 'badge text-bg-success status-badge', text: '在线' });
 }
 
+// credentialFailBadge 上游连续拒绝凭证的进度（auth_fails / auth_fail_threshold）。
+//
+// 为什么单列一个徽章：401（APISIX 拦截页）与 12153 都要**连续 N 次**才自动禁用，
+// 中间那段「已被上游拒了但还没死」的空窗此前在界面上完全看不见——响应说凭证被拒、
+// 账号页却是一片"在线"，只能靠翻日志猜。计数被成功刷新/聊天成功后自动清零，
+// 徽章随之消失（这就是它可信的原因：清零点和禁用点是同一条链）。
+function credentialFailBadge(a) {
+  const fails = Number(a.auth_fails || 0);
+  if (fails <= 0) return null;
+  const th = Number(a.auth_fail_threshold || 0);
+  return el('span', {
+    class: 'badge text-bg-danger-subtle status-badge',
+    text: '凭证被拒 ' + fails + '/' + (th > 0 ? th : '?'),
+    title: '上游已连续 ' + fails + ' 次拒绝该凭证（401 / 12153）；' +
+      (th > 0 ? '达到 ' + th + ' 次将自动禁用。' : '') +
+      '持续出现通常需要重新扫码或接码；成功刷新或聊天成功会清零计数。',
+  });
+}
+
 // catBadge 猫猫状态：来自最近一次旅行巡检的快照（a.cat），不是实时查询。
 // 状态与徽章文字的对应关系（与 scheduler 的写入一一对应）：
 //   none       未领养         还没领猫（含"领养前置对话量未达/已发起领养"）
@@ -943,9 +962,10 @@ async function loadAccounts() {
         ])]),
         el('td', { class: 'font-monospace small', text: a.uid }),
         el('td', { text: realmText(a.realm) }),
-        // 顺序固定：在线状态 → 签到状态 → 领养（猫）状态。
+        // 顺序固定：在线状态 → 凭证被拒进度 → 签到状态 → 领养（猫）状态。
         el('td', {}, [el('div', { class: 'badge-row' }, [
           statusBadge(a),
+          credentialFailBadge(a),
           a.checked_in_today
             ? el('span', {
               class: 'badge text-bg-success-subtle text-success-emphasis',

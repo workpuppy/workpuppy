@@ -753,3 +753,29 @@ func TestPlaygroundAccountPickerWiring(t *testing.T) {
 		}
 	}
 }
+
+// 账号页的「凭证被拒 N/阈值」徽章。
+//
+// 背景：401（网关拦截页）与 12153 都要连续 session_dead_threshold 次才自动禁用，
+// 中间那段「已被上游拒了但还没死」的空窗此前在界面上看不见——响应说凭证被拒、
+// 账号页却一片"在线"，只能翻日志猜。这里钉住徽章、计数来源与配色。
+func TestAccountsCredentialFailBadgeWiring(t *testing.T) {
+	js := httptest.NewRecorder()
+	Handler().ServeHTTP(js, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	body := js.Body.String()
+	for _, want := range []string{
+		"function credentialFailBadge(", "credentialFailBadge(a)",
+		"凭证被拒 ", "auth_fails", "auth_fail_threshold",
+		// 徽章必须排在「已签/未签」之前，否则状态列前三格顺序会被打乱。
+		"statusBadge(a),", "credentialFailBadge(a),",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("app.js 缺少 %q（凭证被拒进度徽章）", want)
+		}
+	}
+	css := httptest.NewRecorder()
+	Handler().ServeHTTP(css, httptest.NewRequest(http.MethodGet, "/assets/app.css", nil))
+	if !strings.Contains(css.Body.String(), ".badge.text-bg-danger-subtle") {
+		t.Error("app.css 缺少 .badge.text-bg-danger-subtle（Bootstrap 5.3 没有这套工具类）")
+	}
+}

@@ -388,6 +388,107 @@ func TestAdminPlaygroundForcedAccountStrictNoRotate(t *testing.T) {
 	}
 }
 
+// 定点验证打到「上游 401（无 12153 的 APISIX 拦截页）」时：
+//  1. 错误码必须钉在账号上（forced_account_failed），不再是 no_healthy_account；
+//  2. 文案里带上「上游已连续 N/阈值 次拒绝该凭证」——账号页此前看不见这段空窗；
+//  3. 池里只记 1 次（连续计数），不该一次就判死。
+func TestAdminPlaygroundForcedAccount401ReportsAuthFails(t *testing.T) {
+	target := auth.NewFromLogin("123", "", "被拒号", "a1b2", "r1", "copilot.tencent.com", "cn", 4102444800)
+
+	p := pool.New("")
+	t.Cleanup(p.Close)
+	p.Add(target)
+
+	up := upstream.New()
+	up.ChatHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		// 真实形态：APISIX 的 HTML 401 页（没有 12153 业务码）。
+		return &http.Response{
+			StatusCode: http.StatusUnauthorized,
+			Header:     http.Header{"Content-Type": []string{"text/html"}},
+			Body: io.NopCloser(strings.NewReader(
+				"<html><head><title>401 Authorization Required</title></head>" +
+					"<body><center><h1>401 Authorization Required</h1></center>" +
+					"<hr><center>openresty</center></body></html>")),
+		}, nil
+	})}
+
+	h := NewHandler(Config{Pool: p, Upstream: up, AccessKeys: testAccessKeys(testAPIKey), AdminAuth: adminauth.MustNew(testAdminPW), AdminEnabled: true})
+
+	payload := `{"model":"glm-5.2","messages":[{"role":"user","content":"ping"}]}`
+	w := adminReq(h, http.MethodPost, "/admin/playground/chat?uid=123", strings.NewReader(payload))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("401 被拒应 503，实际 %d body=%s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "forced_account_failed") {
+		t.Fatalf("错误码应为 forced_account_failed（不能伪装成全池没号）：%s", body)
+	}
+	if strings.Contains(body, "no_healthy_account") {
+		t.Fatalf("定点验证失败不应再回 no_healthy_account：%s", body)
+	}
+	if !strings.Contains(body, "1/3") {
+		t.Fatalf("文案应带「已连续 1/3 次拒绝该凭证」：%s", body)
+	}
+
+	st, ok := p.Status("123")
+	if !ok {
+		t.Fatal("账号缺失")
+	}
+	if st.AuthFails != 1 {
+		t.Fatalf("上游 401 应记 1 次凭证被拒，实际 auth_fails=%d", st.AuthFails)
+	}
+	if st.Disabled {
+		t.Fatal("单次 401 不应禁用（连续 3 次才判死）")
+	}
+}
+
+// 账号页：401/12153 的「N/阈值」进度与 ⚠️ 告警必须透出，否则运维看到
+// 「响应说凭证被拒、账号却一片在线」无从下手。
+func TestAdminAccountsShowsAuthFailProgress(t *testing.T) {
+	p := pool.New("")
+	t.Cleanup(p.Close)
+	p.Add(auth.NewFromLogin("321", "", "被拒号", "a321", "r321", "copilot.tencent.com", "cn", 4102444800))
+	p.NoteAuthFailure("321", "401 auth rejected")
+
+	h := NewHandler(Config{Pool: p, Upstream: upstream.New(), AccessKeys: testAccessKeys(testAPIKey), AdminAuth: adminauth.MustNew(testAdminPW), AdminEnabled: true})
+
+	w := adminReq(h, http.MethodGet, "/admin/accounts", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Accounts []struct {
+			UID                string `json:"uid"`
+			AuthFails          int    `json:"auth_fails"`
+			AuthFailThreshold  int    `json:"auth_fail_threshold"`
+			TokenWarning       bool   `json:"token_warning"`
+			TokenWarningReason string `json:"token_warning_reason"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	var got bool
+	for _, a := range resp.Accounts {
+		if a.UID != "321" {
+			continue
+		}
+		got = true
+		if a.AuthFails != 1 || a.AuthFailThreshold != pool.SessionDeadThreshold() {
+			t.Fatalf("账号页应透出 1/%d，实际 %d/%d", pool.SessionDeadThreshold(), a.AuthFails, a.AuthFailThreshold)
+		}
+		if !a.TokenWarning {
+			t.Fatal("上游已拒凭证时账号行必须带 ⚠️ 告警")
+		}
+		if !strings.Contains(a.TokenWarningReason, "1/3") {
+			t.Fatalf("告警文案应带进度，实际 %q", a.TokenWarningReason)
+		}
+	}
+	if !got {
+		t.Fatalf("账号 321 未出现在清单里：%s", w.Body.String())
+	}
+}
+
 // 扫码加号：start → poll(pending) → poll(saved) 全链路，落盘到 auth_dir，
 // 且文件能被池正常解析回来。
 func TestAdminAuthStartPollWritesFile(t *testing.T) {

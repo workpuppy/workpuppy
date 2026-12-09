@@ -17,6 +17,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -111,6 +112,18 @@ func (h *Handler) adminAccounts(w http.ResponseWriter, r *http.Request) {
 		} else if row.ExpiresAt > 0 && row.RemainingSec <= 0 {
 			row.TokenWarning = true
 			row.TokenWarningReason = "accessToken 可能已过期，需要重新扫码或接码"
+		} else if row.AuthFails > 0 {
+			// 上游已经明确拒过这个凭证（401 / 12153），但还没到自动禁用的阈值：
+			// 这是「响应说凭证被拒、账号页却一片正常」的那段空窗，必须显式告警。
+			// 计数被成功刷新清零后本告警自动消失（NoteSuccess → ClearSessionDead）。
+			th := row.AuthFailThreshold
+			if th <= 0 {
+				th = pool.SessionDeadThreshold()
+			}
+			row.TokenWarning = true
+			row.TokenWarningReason = fmt.Sprintf(
+				"上游已连续 %d/%d 次拒绝该凭证（401/12153）；达阈值将自动禁用，通常需要重新扫码或接码",
+				row.AuthFails, th)
 		}
 		out = append(out, row)
 	}

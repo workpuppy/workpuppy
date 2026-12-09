@@ -109,6 +109,16 @@ type Status struct {
 	// 误以为"没记录"，实际是零值被 omitempty 省略）。
 	ConsecutiveFails int       `json:"consecutive_fails"`
 	DegradeUntil     time.Time `json:"degrade_until,omitempty"` // 连败降权截止（非零且未过 = 降权中）
+	// AuthFails 连续「凭证被上游拒绝」计数（12153 session dead 与**不带 12153 的纯 401**
+	// 共用同一计数器，见 Pool.NoteAuthFailure）。达到 AuthFailThreshold 即自动禁用。
+	//
+	// 为什么必须在账号页透出：401（APISIX 拦截页 / 空体）与 12153 的文案区别对运维
+	// 没有意义，但「这个号已经被上游拒了 1 次、再来 2 次就禁用」是必须看见的事实——
+	// 否则表现就是"响应说凭证被拒，账号页却一片正常"，只能靠翻日志去猜。
+	AuthFails int `json:"auth_fails,omitempty"`
+	// AuthFailThreshold 达到该连续次数即自动禁用（pool.session_dead_threshold，默认 3）。
+	// 与 AuthFails 成对透出，前端才能直接画「1/3」，不必让用户去翻配置。
+	AuthFailThreshold int `json:"auth_fail_threshold,omitempty"`
 	// 运行态（不持久化）：在途请求数 + 熔断器状态。
 	InFlight     int       `json:"in_flight"`
 	BreakerFails int       `json:"breaker_fails"`

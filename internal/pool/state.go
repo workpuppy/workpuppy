@@ -698,6 +698,10 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		LastSuccessTime:   e.lastSuccess,
 		LastErrTime:       e.lastErr,
 		ConsecutiveFails:  e.consecutiveFails,
+		// 凭证被拒的连续计数与阈值：与「禁用」是两个阶段（前置 N/3 的可见进度），
+		// 运维据此判断"再撞一次就死"还是"已经撞过但被成功刷新清零了"。
+		AuthFails:         e.sessionDeadFails,
+		AuthFailThreshold: SessionDeadThreshold(),
 		DegradeUntil:      e.degradeUntil,
 		Until:             e.until,
 		SoftStreak:        e.softStreak,
