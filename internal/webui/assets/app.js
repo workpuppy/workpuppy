@@ -907,12 +907,14 @@ async function loadAccounts() {
 
     const rows = state.accounts.map((a) => {
       const ops = el('td', { class: 'text-start text-nowrap' }, [
-        a.disabled
-          ? actionBtn('启用', 'success', a.uid, 'enable')
-          : actionBtn('禁用', 'danger', a.uid, 'disable'),
+        // 顺序：休养/恢复（养号）→ 禁用/启用 → 删除。禁用用琥珀色警告，
+        // 删除保持红色危险色，两者不再同为红色。
         a.resting
           ? actionBtn('恢复', 'outline-success', a.uid, 'unrest')
           : actionBtn('休养', 'outline-secondary', a.uid, 'rest', a.disabled || !a.in_pool),
+        a.disabled
+          ? actionBtn('启用', 'success', a.uid, 'enable')
+          : actionBtn('禁用', 'warning', a.uid, 'disable'),
         actionBtn('删除', 'danger', a.uid, 'delete'),
 
       ]);
