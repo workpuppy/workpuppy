@@ -475,6 +475,15 @@
                     <select class="form-select form-select-sm" id="pgModel"></select>
                   </div>
                   <div class="mb-2">
+                    <label class="form-label" for="pgAccount">账号（定点验证）</label>
+                    <select class="form-select form-select-sm" id="pgAccount">
+                      <option value="">自动轮换（按池子挑号）</option>
+                    </select>
+                    <div class="form-text">
+                      指定后<b>只打这一个号</b>：它禁用/休养/冷却/该模型限额时会直接报错，不会偷偷换号。
+                    </div>
+                  </div>
+                  <div class="mb-2">
                     <label class="form-label" for="pgEffort">思考强度（留空=不传）</label>
                     <select class="form-select form-select-sm" id="pgEffort">
                       <option value="">（不传）</option>

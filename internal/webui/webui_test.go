@@ -715,3 +715,41 @@ func TestOverviewWording(t *testing.T) {
 		t.Error("概览图表说明应写明三条线各自独立")
 	}
 }
+
+// 测试台的账号选择：没有下拉时只能"自动轮换"，无法对单个账号做定点验证
+// （"这个号到底行不行"是排障第一诉求）。这里钉住三件事：
+// ① 入口页有账号下拉与"只打这一个号"的说明；② app.js 进测试台会刷新账号清单并填下拉；
+// ③ 请求带 ?uid= 且把响应头 X-Wp-Account 回显出来（测的号和跑的号必须对得上）。
+func TestPlaygroundAccountPickerWiring(t *testing.T) {
+	idx := httptest.NewRecorder()
+	Handler().ServeHTTP(idx, httptest.NewRequest(http.MethodGet, "/", nil))
+	html := idx.Body.String()
+	for _, want := range []string{
+		`id="pgModel"`, `id="pgAccount"`, `id="pgPrompt"`,
+		`自动轮换（按池子挑号）`,
+		`只打这一个号`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("测试台缺少 %s（账号选择下拉）", want)
+		}
+	}
+	// 账号下拉必须排在提示词之前：定点验证是"先定号再写话"，顺序反了容易漏选。
+	accAt := strings.Index(html, `id="pgAccount"`)
+	promptAt := strings.Index(html, `id="pgPrompt"`)
+	if accAt < 0 || promptAt < 0 || accAt > promptAt {
+		t.Errorf("账号下拉应在提示词之前（account=%d prompt=%d）", accAt, promptAt)
+	}
+
+	js := httptest.NewRecorder()
+	Handler().ServeHTTP(js, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	body := js.Body.String()
+	for _, want := range []string{
+		"function fillAccountSelect(", "function loadPlaygroundAccounts(",
+		"'/admin/accounts'", "'/admin/playground/chat?uid='", "X-Wp-Account",
+		"loadPlaygroundAccounts()",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("app.js 缺少 %q（测试台账号选择）", want)
+		}
+	}
+}

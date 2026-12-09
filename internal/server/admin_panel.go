@@ -350,10 +350,24 @@ func (h *Handler) adminModels(w http.ResponseWriter, r *http.Request) {
 //
 // 直接复用 /v1/chat/completions 的整条链路（payload 净化、指纹改写、轮转、SSE、
 // 错误分类全部一致），只多一件事：可用 `?uid=` 指定账号，用于「这个号到底行不行」的
-// 定点验证。指定账号仍然要过池可用性校验（冷却/模型限额），不可用会正常 503。
+// 定点验证。
+//
+// 指定账号时默认**严格**（strict）：只打这一号，它不可用/失败就返回
+// forced_account_unavailable（503）或上游原错误，绝不轮转到别的号。这是定点验证的
+// 前提——静默换号会让别的号的成功冒充它（号是死的，测试台却是 200）。
+// 需要旧的「优先、挂了就换号」语义时显式传 `?strict=0`。
+//
+// 响应头 X-Wp-Account 回传本条请求实际使用的账号 uid，供调用方回显/断言。
 func (h *Handler) adminPlaygroundChat(w http.ResponseWriter, r *http.Request) {
-	if uid := strings.TrimSpace(r.URL.Query().Get("uid")); uid != "" {
+	q := r.URL.Query()
+	if uid := strings.TrimSpace(q.Get("uid")); uid != "" {
 		r.Header.Set(forceAccountHeader, uid)
+		switch strings.ToLower(strings.TrimSpace(q.Get("strict"))) {
+		case "0", "false", "no", "off":
+			// 显式关闭：保留「优先该号、不可用则轮转」的旧语义。
+		default:
+			r.Header.Set(strictAccountHeader, "1")
+		}
 	}
 	h.chatCompletions(w, r)
 }

@@ -262,7 +262,10 @@ function render() {
     case 'accounts': loadAccounts(); break;
     case 'access': loadAccessKeys(); break;
     case 'models': loadModels(); break;
-    case 'playground': loadModels(true); break;
+    case 'playground':
+      loadModels(true);
+      loadPlaygroundAccounts();
+      break;
     case 'add': break;
     case 'settings': loadConfig(); break;
   }
@@ -1575,12 +1578,52 @@ function fillModelSelect() {
   if (prev && state.models.some((m) => m.id === prev)) sel.value = prev;
 }
 
+// fillAccountSelect 填测试台的账号下拉（空值 = 自动轮换）。
+//
+// 禁用/休养/冷却/缺凭证的号**照列不误**：测试台的第一诉求是「这个号到底行不行」，
+// 把不可用的号藏起来只会让人以为号没了。这里在标签上直接标状态，选中后服务端还会
+// 回一条写明原因的错误（forced_account_unavailable），而不是静默换成别的号。
+function fillAccountSelect() {
+  const sel = $('#pgAccount');
+  if (!sel) return;
+  const prev = sel.value;
+  const opts = [el('option', { text: '自动轮换（按池子挑号）', attrs: { value: '' } })];
+  for (const a of state.accounts || []) {
+    const marks = [];
+    if (a.disabled) marks.push('禁用');
+    if (a.resting) marks.push('休养');
+    if (a.cooling) marks.push('冷却');
+    if (!a.in_pool && !a.disabled && !a.cooling && !a.resting) marks.push('未入池');
+    if (a.token_warning) marks.push('token⚠');
+    const label = (a.nickname || '–') + '(' + String(a.uid || '').slice(0, 8) + ')' +
+      ' · ' + fmtNum(a.credits) + ' 分' + (marks.length ? ' · ' + marks.join('/') : '');
+    opts.push(el('option', { text: label, attrs: { value: a.uid } }));
+  }
+  sel.replaceChildren(...opts);
+  if (prev && (state.accounts || []).some((a) => a.uid === prev)) sel.value = prev;
+}
+
+// loadPlaygroundAccounts 进测试台时刷新账号清单并重填下拉。
+// 为什么每次进都拉：刚扫码加的号要能立刻选到；该接口只读内存/文件，不触发上游。
+async function loadPlaygroundAccounts() {
+  try {
+    const data = await api('/admin/accounts');
+    state.accounts = data.accounts || [];
+  } catch (_) {
+    // 拉不到就沿用已有清单：下拉至少还有「自动轮换」，测试台不至于不可用。
+  }
+  fillAccountSelect();
+}
+
 // ── 测试台 ──────────────────────────────────────────────────
 async function sendPlayground() {
   const model = $('#pgModel').value;
   const prompt = $('#pgPrompt').value.trim();
   if (!model) return toast('先选一个模型（先到「模型」页刷新清单）', 'warning');
   if (!prompt) return toast('提示词不能为空', 'warning');
+  // 指定账号 = 定点验证：服务端只打这一个号，不可用就报错（不会偷偷换号）。
+  const uid = ($('#pgAccount')?.value || '').trim();
+  const url = uid ? '/admin/playground/chat?uid=' + encodeURIComponent(uid) : '/admin/playground/chat';
 
   const stream = $('#pgStream').checked;
   const body = { model, messages: [{ role: 'user', content: prompt }], stream };
@@ -1589,7 +1632,11 @@ async function sendPlayground() {
 
   const out = $('#pgOut');
   out.textContent = '';
-  $('#pgMeta').textContent = '请求中…';
+  // 实际承接账号由响应头 X-Wp-Account 回传（流式也能在首帧前拿到）：定点验证时
+  // 「我测的号」与「真正跑的号」必须对得上，否则 200 毫无意义。
+  let servedLabel = '';
+  const setMeta = (s) => { $('#pgMeta').textContent = servedLabel ? s + ' · 账号 ' + servedLabel : s; };
+  setMeta('请求中…');
   const started = performance.now();
   state.aborter = new AbortController();
   $('#btnSend').disabled = true;
@@ -1598,9 +1645,16 @@ async function sendPlayground() {
   try {
     const headers = { 'Content-Type': 'application/json' };
     if (state.password) headers['Authorization'] = 'Bearer ' + state.password;
-    const resp = await fetch('/admin/playground/chat', {
+    const resp = await fetch(url, {
       method: 'POST', headers, body: JSON.stringify(body), signal: state.aborter.signal,
     });
+    const servedUID = resp.headers.get('X-Wp-Account') || '';
+    if (servedUID) {
+      const acc = (state.accounts || []).find((a) => a.uid === servedUID);
+      servedLabel = acc && acc.nickname
+        ? acc.nickname + '(' + servedUID.slice(0, 8) + ')'
+        : servedUID.slice(0, 8);
+    }
     if (resp.status === 401) {
       clearSession();
       showLogin('管理密码已失效（服务重启会更换密码）');
@@ -1642,14 +1696,14 @@ async function sendPlayground() {
       }
       if (!out.textContent) out.textContent = '（流结束但没有正文，可能是该模型在思考或上游返回空流）';
     }
-    $('#pgMeta').textContent = '完成，' + Math.round(performance.now() - started) + ' ms';
+    setMeta('完成，' + Math.round(performance.now() - started) + ' ms');
   } catch (e) {
     if (e.name === 'AbortError') {
-      $('#pgMeta').textContent = '已中断';
+      setMeta('已中断');
       out.textContent += '\n\n（请求被中断）';
     } else {
       out.textContent = String(e.message || e);
-      $('#pgMeta').textContent = '失败';
+      setMeta('失败');
     }
   } finally {
     state.aborter = null;

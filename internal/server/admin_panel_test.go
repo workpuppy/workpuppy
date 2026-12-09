@@ -291,8 +291,100 @@ func TestAdminPlaygroundForcedAccount(t *testing.T) {
 	if seenAuth != "Bearer a4" {
 		t.Fatalf("应使用指定账号 444 的 accessToken，实际 %q", seenAuth)
 	}
+	// 定点验证的可观测性：响应头回传本条请求实际使用的账号。
+	if got := w.Header().Get(servedAccountHeader); got != "444" {
+		t.Fatalf("响应头 %s = %q want 444（调用方靠它确认测的就是这个号）", servedAccountHeader, got)
+	}
 	if got := p.List()[0].InFlight; got != 0 {
 		t.Fatalf("请求结束应释放在途租约，实际 in_flight=%d", got)
+	}
+}
+
+// 测试台指定账号 = 定点验证：该号不可用时要报**这个号**的原因，
+// 而不是 no_healthy_account（"池里没号"），更不能打上游或偷偷换号。
+func TestAdminPlaygroundForcedAccountUnavailable(t *testing.T) {
+	target := auth.NewFromLogin("666", "", "禁用号", "a6", "r6", "copilot.tencent.com", "cn", 4102444800)
+	other := auth.NewFromLogin("777", "", "好号", "a7", "r7", "copilot.tencent.com", "cn", 4102444800)
+
+	p := pool.New("")
+	t.Cleanup(p.Close)
+	p.Add(target)
+	p.Add(other)
+	p.Disable("666", "手动禁用")
+
+	up := upstream.New()
+	var calls int
+	up.ChatHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader("data: [DONE]\n\n")),
+		}, nil
+	})}
+
+	h := NewHandler(Config{Pool: p, Upstream: up, AccessKeys: testAccessKeys(testAPIKey), AdminAuth: adminauth.MustNew(testAdminPW), AdminEnabled: true})
+
+	payload := `{"model":"glm-5.2","messages":[{"role":"user","content":"ping"}]}`
+	w := adminReq(h, http.MethodPost, "/admin/playground/chat?uid=666", strings.NewReader(payload))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("禁用号应 503，实际 %d body=%s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "forced_account_unavailable") {
+		t.Fatalf("错误码应为 forced_account_unavailable：%s", body)
+	}
+	if !strings.Contains(body, "禁用") || !strings.Contains(body, "手动禁用") {
+		t.Fatalf("错误文案应说明该号被禁用及原因：%s", body)
+	}
+	if calls != 0 {
+		t.Fatalf("指定号不可用时应零上游调用，实际 %d 次", calls)
+	}
+}
+
+// strict 定点验证：指定号失败（429）不得轮转到别的号——否则测试台回 200，
+// 会让人误判"这个号是好的"。
+func TestAdminPlaygroundForcedAccountStrictNoRotate(t *testing.T) {
+	target := auth.NewFromLogin("888", "", "被限流号", "a8", "r8", "copilot.tencent.com", "cn", 4102444800)
+	other := auth.NewFromLogin("999", "", "备胎号", "a9", "r9", "copilot.tencent.com", "cn", 4102444800)
+
+	p := pool.New("")
+	t.Cleanup(p.Close)
+	p.Add(target)
+	p.Add(other)
+
+	up := upstream.New()
+	var calls int
+	var seen []string
+	up.ChatHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		seen = append(seen, r.Header.Get("Authorization"))
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"code":6004,"msg":"rate limit exceeded"}`)),
+		}, nil
+	})}
+
+	h := NewHandler(Config{Pool: p, Upstream: up, MaxRotate: 3, AccessKeys: testAccessKeys(testAPIKey), AdminAuth: adminauth.MustNew(testAdminPW), AdminEnabled: true})
+
+	payload := `{"model":"glm-5.2","messages":[{"role":"user","content":"ping"}]}`
+	w := adminReq(h, http.MethodPost, "/admin/playground/chat?uid=888", strings.NewReader(payload))
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("应透传上游 429，实际 %d body=%s", w.Code, w.Body.String())
+	}
+	if calls != 1 || len(seen) != 1 || seen[0] != "Bearer a8" {
+		t.Fatalf("strict 下只应打指定号一次，实际 calls=%d auth=%v", calls, seen)
+	}
+
+	// 显式 ?strict=0 回到旧语义：指定号不可用时允许轮转（这里 888 已进冷却）。
+	w = adminReq(h, http.MethodPost, "/admin/playground/chat?uid=888&strict=0", strings.NewReader(payload))
+	if w.Code != http.StatusTooManyRequests {
+		// 备胎号同样 429；关键是它被尝试过（calls 增加），证明确实轮转了。
+		t.Fatalf("strict=0 应轮转，实际 %d body=%s", w.Code, w.Body.String())
+	}
+	if calls != 3 {
+		t.Fatalf("strict=0 应轮转到备胎号（两次请求共 3 次上游调用），实际 %d", calls)
 	}
 }
 

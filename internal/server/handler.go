@@ -129,6 +129,19 @@ var upstreamRestrictionCooldown = 45 * time.Minute
 // 且不会顺着 body 传到上游。
 const forceAccountHeader = "X-Wp-Force-Account"
 
+// strictAccountHeader 内部头：与 forceAccountHeader 同用时表示**只允许**该账号，
+// 它不可用/失败就返回错误，不轮转。管理面测试台的「指定账号」默认走这条语义。
+//
+// 为什么必须有个严格模式：forceAccountHeader 原本只是"首选号"——该号冷却/该模型限额时
+// 会照常轮转到别的号并回 200。定点验证（"这条号到底行不行"）会被别的号的成功污染，
+// 结论直接反向（号是死的，测试台却是绿的）。所以测试台默认 strict，需要旧的
+// "优先、挂了就换号"语义时才显式 ?strict=0。
+const strictAccountHeader = "X-Wp-Only-Account"
+
+// servedAccountHeader 响应头：本条请求**实际**由哪个账号承接（uid 全量）。
+// 定点验证的可观测性——测试台据此回显"本次账号"，避免"以为测的是 A、其实跑在 B"。
+const servedAccountHeader = "X-Wp-Account"
+
 // ServiceName 网关身份标识。经 /healthz 响应体 service 字段与 X-Service 头同时透出：
 // 宿主（如 workbuddy-switch 托管网关子进程）探测同端口的旧服务/其他服务时，对方即使
 // 返回 2xx 也不带本标识，宿主据此可识别"假成功"。
@@ -970,9 +983,25 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	modelBlocksCleared := false
 	// 测试台定点验证：管理面 /admin/playground/chat?uid= 通过内部头指定账号。
-	// 只影响**首选**，不改变可用性判定——该号冷却/该模型限额时照常轮转或 503。
+	// strict（测试台默认）：只允许该号，不可用/失败都**不轮转**，错误原样回给调用方。
+	// 非 strict（旧语义 / ?strict=0）：只把它当**首选**，该号冷却/限额时照常轮转或 503。
 	forcedUID := strings.TrimSpace(r.Header.Get(forceAccountHeader))
-	for i := 0; i < h.cfg.MaxRotate; i++ {
+	strictForced := forcedUID != "" && truthyHeader(r.Header.Get(strictAccountHeader))
+	if strictForced {
+		// 选号前先解释"这个号为什么接不了"：不加这一步，用户只会看到
+		// no_healthy_account（"池里没号"），与"这一个号不可用"完全两回事。
+		if reason := h.forcedAccountBlocked(forcedUID, bareModel, realm, scope); reason != "" {
+			st.status = http.StatusServiceUnavailable
+			writeOpenAIError(w, http.StatusServiceUnavailable, "forced_account_unavailable", reason)
+			return
+		}
+	}
+	maxRotate := h.cfg.MaxRotate
+	if strictForced && maxRotate > 1 {
+		// 定点验证只打这一条：换号重试会让"这个号失败了"被下一次成功的别的号掩盖。
+		maxRotate = 1
+	}
+	for i := 0; i < maxRotate; i++ {
 		// 选号：粘性号优先（PickByUIDForModel 已校验该模型可用性 + 在途未满），否则普通轮换。
 		var acct *auth.Auth
 		if forcedUID != "" && !tried[forcedUID] &&
@@ -982,14 +1011,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				acct = cand
 			}
 		}
-		if acct == nil && stickyUID != "" && !(budgetMode && hotAccounts[stickyUID]) {
+		if acct == nil && !strictForced && stickyUID != "" && !(budgetMode && hotAccounts[stickyUID]) {
 			acct = h.cfg.Pool.PickByUIDForModelScoped(stickyUID, bareModel, scope)
 			if acct == nil || (realm != "" && acct.Realm() != realm) {
 				// 粘性号在当前模型不可用（冷却/占满/该模型被 6004 限额）或 realm 不符 → 解绑。
 				unbindSticky()
 			}
 		}
-		if acct == nil {
+		if acct == nil && !strictForced {
 			// 模型感知 + realm 感知选号：模型非空时启用 6004 模型级冷却豁免
 			// （healthyForModel），realm 谓词过滤跨域账号。
 			pickTried := tried
@@ -1017,6 +1046,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			h.noteLargeUse(acct.UID, time.Now())
 		}
 		if acct == nil {
+			if strictForced {
+				// 定点验证只认这一号：守卫到选号之间它刚变不可用（并发占满/冷却到期边界），
+				// 也**不能**让别的号顶上来——否则测试台回 200，结论就假了。
+				st.status = http.StatusServiceUnavailable
+				writeOpenAIError(w, http.StatusServiceUnavailable, "forced_account_unavailable",
+					h.forcedAccountBlocked(forcedUID, bareModel, realm, scope))
+				return
+			}
 			// 自愈：全池被同一个模型挡死时，几乎都是上游**瞬时** 11102（模型注册表
 			// 抖动 / 灰度切换），而不是所有账号真的缺这个模型。6h 起的指数退避会把
 			// 一次抖动放大成半天 503（实测：deepseek-v4.1-flash 20/20 账号被写负缓存，
@@ -1268,6 +1305,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		h.cfg.Pool.NoteSuccess(acct.UID)
+		// 本次实际承接账号（定点验证回显用）。必须在写响应体之前落头：流式分支随后就
+		// 由 StreamHint 发 SSE 头，非流式分支走 writeJSON，两处都在此之后。
+		w.Header().Set(servedAccountHeader, acct.UID)
 		// 11102 负缓存清命：该账号该模型实测成功，立即解除避让（不必等 TTL 到期）。
 		// BlockModelClear 按 "11102" reason 前缀识别，只清 11102 条目、不碰 6004 独立冷却。
 		h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
@@ -1396,6 +1436,84 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	writeOpenAIErrorHint(w, status, code, msg, hint)
 	st.status = status
+}
+
+// truthyHeader 把内部布尔头的俗写统一成 bool（"1"/"true"/"yes"/"on" 为真，其余为假）。
+// 内部头由本进程的管理面写入，取值固定；这里宽松解析只为 curl/测试手写时不踩坑。
+func truthyHeader(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// forcedAccountBlocked 解释「测试台指定的账号为什么接不了这一条请求」，返回空串 = 可用。
+//
+// 只在 strict 定点验证里用于报错文案。为什么必须解释：不加这一步，用户看到的是
+// no_healthy_account（"池里没可用号"），而真相往往是"就这一个号在冷却/被禁用"——
+// 两者处置完全不同（等冷却/启用 vs 查全池凭证）。
+func (h *Handler) forcedAccountBlocked(uid, bareModel, realm string, scope pool.Scope) string {
+	label := logfmt.Label(uid, "")
+	if scope != nil && !scope.Allows(uid) {
+		return "账号 " + label + " 不在当前接入 key 的账号范围内，无法定点验证"
+	}
+	// 先用**与选号完全相同**的谓词探一次（健康 + 该模型未限额 + 在途未满 + 保底积分）：
+	// 可用就返回空串，不解释、不打扰——解释文案只在真的接不了时才有价值。
+	if cand := h.cfg.Pool.PickByUIDForModelScoped(uid, bareModel, scope); cand != nil &&
+		(realm == "" || cand.Realm() == realm) {
+		return ""
+	}
+	st, ok := h.cfg.Pool.Status(uid)
+	if !ok {
+		return "账号 " + label + " 不在池内（凭证文件未加载或已删除；账号页能看到就说明只是没进池）"
+	}
+	switch {
+	case st.Disabled:
+		reason := strings.TrimSpace(st.DisabledReason)
+		if reason == "" {
+			reason = "未记录原因"
+		}
+		return "账号 " + label + " 已禁用（" + reason + "）：先点「启用」再验证"
+	case st.Resting:
+		return "账号 " + label + " 处于休养（不接下游流量）：先点「恢复」再验证"
+	case st.Cooling:
+		reason := strings.TrimSpace(st.Reason)
+		if reason == "" {
+			reason = st.CoolKind
+		}
+		return fmt.Sprintf("账号 %s 冷却中（剩余 %ds%s）：等冷却结束或看账号页的冷却原因",
+			label, st.CoolRemaining, reasonPart(reason))
+	}
+	for _, m := range st.RateLimitedModels {
+		if m.Model == bareModel {
+			to := m.Until
+			if to.IsZero() {
+				to = m.ResetAt
+			}
+			return fmt.Sprintf("账号 %s 的模型 %s 在限额中（到 %s）：换模型或等解限",
+				label, bareModel, to.Format("15:04:05"))
+		}
+	}
+	if realm != "" && st.Realm != "" && st.Realm != realm {
+		return "账号 " + label + " 属于 " + st.Realm + " 域，模型属于 " + realm + " 域，跨域无法定点验证"
+	}
+	if h.cfg.CreditFloor > 0 && st.Credits < h.cfg.CreditFloor {
+		return fmt.Sprintf("账号 %s 余额 %d 低于保底积分 %d，已被排除在轮换之外",
+			label, st.Credits, h.cfg.CreditFloor)
+	}
+	if st.InFlight > 0 {
+		return fmt.Sprintf("账号 %s 的在途名额已满（当前 %d 条请求在跑）：稍后重试", label, st.InFlight)
+	}
+	return "账号 " + label + " 当前不可用（状态：冷却/熔断/降权等，见账号页明细）"
+}
+
+// reasonPart 把冷却原因包成 "，原因：xxx"，空串时不加噪音。
+func reasonPart(reason string) string {
+	if strings.TrimSpace(reason) == "" {
+		return ""
+	}
+	return "，" + reason
 }
 
 // promptTooLongMessage 11115 透传 message：上游 body 原文（含真实 token 数/
