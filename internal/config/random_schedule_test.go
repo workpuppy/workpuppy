@@ -53,7 +53,8 @@ func TestAccountDelayConfigBoundsAndCompatibility(t *testing.T) {
 		}
 	}
 	s := DefaultSchedule()
-	if s.AccountDelayMinSeconds != 0 || s.AccountDelayMaxSeconds != 0 {
-		t.Fatal("default enabled account staggering")
+	if s.AccountDelayMinSeconds != 3 || s.AccountDelayMaxSeconds != 15 {
+		t.Fatalf("默认账号级抖动应为 3~15s（config.default.json），实际 %d~%d",
+			s.AccountDelayMinSeconds, s.AccountDelayMaxSeconds)
 	}
 }

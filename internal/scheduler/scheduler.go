@@ -31,12 +31,12 @@ type Config struct {
 	// 六类任务的执行时刻：**自 00:00 起的分钟数**（0..1439，升序）。
 	// 例：09:30 → 570、21:00 → 1260。由 internal/config 解析 "HH:MM" 后填入，
 	// 调度器内部只用分钟数（避免每轮唤醒都解析字符串）。
-	CheckinAt   []int // 默认 [540, 1260]（09:00 / 21:00）
-	TravelAt    []int // 默认 [540, 1260]：一趟派出 + 一趟领奖闭环
-	ActivityAt  []int // 默认 [600]（10:00）
-	KeepaliveAt []int // 默认 [1320]（22:00）
-	SchoolAt    []int // 默认 [720]（12:00）：开学季任务（迁移自系统 crontab）
-	CatAt       []int // 默认 [60]（01:00）：夜猫子任务（迁移自系统 crontab）
+	CheckinAt   []int // 默认 [570, 1290]（09:30 / 21:30）
+	TravelAt    []int // 默认 [570, 1290]：一趟派出 + 一趟领奖闭环
+	ActivityAt  []int // 默认 [630]（10:30）
+	KeepaliveAt []int // 默认 [1350]（22:30）
+	SchoolAt    []int // 默认 [750]（12:30）：开学季任务（迁移自系统 crontab）
+	CatAt       []int // 默认 [90]（01:30）：夜猫子任务（迁移自系统 crontab）
 	// Location 排程时区：上面六类 *_At（自 00:00 起的分钟数）都按它解释，
 	// 自然日枚举也用它。来源 config schedule.timezone（默认 Asia/Shanghai）。
 	// nil = time.Local（零值 Config 的老行为，测试依赖）。
@@ -57,7 +57,7 @@ type Config struct {
 	// SpreadWindow 定时任务的「随机摊开」窗口：定时触发时，每个账号的执行时刻 =
 	// 整点 + uniform(0, SpreadWindow)，避免整池账号在同一秒打上游（见 spread.go）。
 	// 0（或负数）= 关闭，回到「到点立刻 + 固定间隔」的旧行为。
-	// 来源：config.json 的 schedule.spread_window（默认 15m）；
+	// 来源：config.json 的 schedule.spread_window（默认 30m）；
 	// 环境变量 WP_TASK_SPREAD 可临时覆盖（排障用）。
 	SpreadWindow time.Duration
 
@@ -122,22 +122,22 @@ type Scheduler struct {
 // New 构建。
 func New(cfg Config) *Scheduler {
 	if len(cfg.CheckinAt) == 0 {
-		cfg.CheckinAt = []int{9 * 60, 21 * 60}
+		cfg.CheckinAt = []int{9*60 + 30, 21*60 + 30}
 	}
 	if len(cfg.TravelAt) == 0 {
-		cfg.TravelAt = []int{9 * 60, 21 * 60}
+		cfg.TravelAt = []int{9*60 + 30, 21*60 + 30}
 	}
 	if len(cfg.ActivityAt) == 0 {
-		cfg.ActivityAt = []int{10 * 60}
+		cfg.ActivityAt = []int{10*60 + 30}
 	}
 	if len(cfg.KeepaliveAt) == 0 {
-		cfg.KeepaliveAt = []int{22 * 60}
+		cfg.KeepaliveAt = []int{22*60 + 30}
 	}
 	if len(cfg.SchoolAt) == 0 {
-		cfg.SchoolAt = []int{12 * 60}
+		cfg.SchoolAt = []int{12*60 + 30}
 	}
 	if len(cfg.CatAt) == 0 {
-		cfg.CatAt = []int{1 * 60}
+		cfg.CatAt = []int{1*60 + 30}
 	}
 	// 0/缺省 = 1 条（兼容旧行为：每号每天 1 条上报点亮连登）。
 	if cfg.ActivityReportCount <= 0 {

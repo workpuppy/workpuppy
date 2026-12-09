@@ -23,9 +23,9 @@ func TestDefaultScheduleActivityCount(t *testing.T) {
 	}
 	// 时刻是 "HH:MM" 字符串（可精确到分）。
 	want := map[string][]string{
-		"checkin": {"09:00", "21:00"}, "travel": {"09:00", "21:00"},
-		"activity": {"10:00"}, "keepalive": {"22:00"},
-		"school": {"12:00"}, "cat": {"01:00"},
+		"checkin": {"09:30", "21:30"}, "travel": {"09:30", "21:30"},
+		"activity": {"10:30"}, "keepalive": {"22:30"},
+		"school": {"12:30"}, "cat": {"01:30"},
 	}
 	got := map[string][]string{
 		"checkin": s.CheckinTime, "travel": s.TravelTime,
@@ -100,18 +100,18 @@ func TestNormalizeScheduleEmptyTimesFallback(t *testing.T) {
 	if err := s.Normalize(); err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
-	if strings.Join(s.CheckinTime, ",") != "09:00,21:00" {
+	if strings.Join(s.CheckinTime, ",") != "09:30,21:30" {
 		t.Errorf("checkin_time=%v", s.CheckinTime)
 	}
-	// 分钟数（scheduler 直接用）：09:00=540、21:00=1260
-	if len(s.CheckinAt) != 2 || s.CheckinAt[0] != 540 || s.CheckinAt[1] != 1260 {
-		t.Errorf("checkin_at=%v want [540 1260]", s.CheckinAt)
+	// 分钟数（scheduler 直接用）：09:30=570、21:30=1290
+	if len(s.CheckinAt) != 2 || s.CheckinAt[0] != 570 || s.CheckinAt[1] != 1290 {
+		t.Errorf("checkin_at=%v want [570 1290]", s.CheckinAt)
 	}
-	if len(s.KeepaliveAt) != 1 || s.KeepaliveAt[0] != 22*60 {
-		t.Errorf("keepalive_at=%v want [1320]", s.KeepaliveAt)
+	if len(s.KeepaliveAt) != 1 || s.KeepaliveAt[0] != 22*60+30 {
+		t.Errorf("keepalive_at=%v want [1350]", s.KeepaliveAt)
 	}
-	if len(s.CatAt) != 1 || s.CatAt[0] != 60 {
-		t.Errorf("cat_at=%v want [60]", s.CatAt)
+	if len(s.CatAt) != 1 || s.CatAt[0] != 90 {
+		t.Errorf("cat_at=%v want [90]", s.CatAt)
 	}
 }
 
@@ -178,14 +178,14 @@ func TestScheduleDefaultsSurvivePartialUnmarshal(t *testing.T) {
 		t.Errorf("checkin_time=%s want 09:30", got)
 	}
 	// 没写的键保持示例里的默认值。
-	if got := strings.Join(s.KeepaliveTime, ","); got != "22:00" {
-		t.Errorf("keepalive_time=%s want 22:00（未写的键应保留默认）", got)
+	if got := strings.Join(s.KeepaliveTime, ","); got != "22:30" {
+		t.Errorf("keepalive_time=%s want 22:30（未写的键应保留默认）", got)
 	}
 	if got := s.ActivityReportCount; got != 5 {
 		t.Errorf("activity_report_count=%d want 5（未写的键应保留默认）", got)
 	}
-	if got := s.SpreadWindow; got != "15m" {
-		t.Errorf("spread_window=%s want 15m（未写的键应保留默认）", got)
+	if got := s.SpreadWindow; got != "30m" {
+		t.Errorf("spread_window=%s want 30m（未写的键应保留默认）", got)
 	}
 	if !s.CheckinEnabled || !s.CatEnabled {
 		t.Errorf("开关默认应保留 true：%+v", s)

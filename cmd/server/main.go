@@ -273,7 +273,7 @@ func main() {
 	}
 	// 账号随机分布窗口：让"到点后整池账号同一秒打上游"不再发生（见 internal/scheduler/spread.go）。
 	if cfg.SpreadWindowDur > 0 {
-		log.Printf("定时任务随机分布：每个账号执行时刻 = 整点 + 0~%v 内的随机延迟（schedule.spread_window）",
+		log.Printf("定时任务随机分布：每个账号执行时刻 = 时点 + 0~%v 内的随机延迟（schedule.spread_window）",
 			cfg.SpreadWindowDur)
 	} else {
 		log.Printf("定时任务随机分布已关闭（schedule.spread_window=0）：到点后按固定间隔顺序执行")

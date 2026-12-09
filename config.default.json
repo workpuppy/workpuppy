@@ -17,24 +17,24 @@
     "timezone": "Asia/Shanghai",
     "startup_catchup": true,
     "checkin_time": [
-      "09:00",
-      "21:00"
+      "09:30",
+      "21:30"
     ],
     "travel_time": [
-      "09:00",
-      "21:00"
+      "09:30",
+      "21:30"
     ],
     "activity_time": [
-      "10:00"
+      "10:30"
     ],
     "keepalive_time": [
-      "22:00"
+      "22:30"
     ],
     "school_time": [
-      "12:00"
+      "12:30"
     ],
     "cat_time": [
-      "01:00"
+      "01:30"
     ],
     "checkin_enabled": true,
     "travel_enabled": true,
@@ -43,13 +43,13 @@
     "school_enabled": true,
     "cat_enabled": true,
     "activity_report_count": 5,
-    "spread_window": "15m",
-    "intra_request_jitter_min": "1s",
-    "intra_request_jitter_max": "3s",
+    "spread_window": "30m",
+    "intra_request_jitter_min": "10s",
+    "intra_request_jitter_max": "30s",
     "random_delay_minutes": 0,
-    "checkin_account_delay": "3s",
-    "travel_account_delay": "800ms",
-    "activity_account_delay": "800ms",
+    "checkin_account_delay": "30s",
+    "travel_account_delay": "30s",
+    "activity_account_delay": "5s",
     "balance_refresh_interval": "30m",
     "checkin_retry_delays": [
       "5s",
@@ -59,8 +59,8 @@
     "checkin_refresh_skew": "10m",
     "wakeup_grace": "5s",
     "catchup_window": "24h",
-    "account_delay_min_seconds": 0,
-    "account_delay_max_seconds": 0
+    "account_delay_min_seconds": 3,
+    "account_delay_max_seconds": 15
   },
   "admin": {
     "enabled": false,

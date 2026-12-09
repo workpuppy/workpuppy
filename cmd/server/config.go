@@ -297,7 +297,7 @@ type Config struct {
 	// CostExploreIntervalDur 解析后的 costTier 探索窗口（issue #136）；0 = 关停。
 	CostExploreIntervalDur time.Duration `json:"-"`
 	// SpreadWindowDur 定时任务账号随机分布窗口（schedule.spread_window 解析结果）。
-	// 0 = 关闭（回到"到点立刻 + 固定间隔"）。默认 15m。
+	// 0 = 关闭（回到"到点立刻 + 固定间隔"）。默认 30m。
 	SpreadWindowDur time.Duration `json:"-"`
 	// SourcePath 本次配置的实际来源（config.json / 内置默认 builtin:config.default.json）。
 	// 只用于启动日志与排障，不参与 JSON 序列化。
@@ -780,7 +780,7 @@ func (c *Config) normalize() error {
 		c.Pool.IdleWeightMax = 5.0
 	}
 	// 定时任务账号随机分布窗口（schedule.spread_window）：
-	// 空值回落默认 15m；"0" 是合法值（关闭，回到固定间隔）；负值钳 0。
+	// 空值回落默认 30m；"0" 是合法值（关闭，回到固定间隔）；负值钳 0。
 	if c.Schedule.SpreadWindow == "" {
 		c.Schedule.SpreadWindow = defaults().Schedule.SpreadWindow
 	}

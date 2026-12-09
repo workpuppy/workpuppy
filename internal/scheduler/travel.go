@@ -103,7 +103,7 @@ func (s *Scheduler) travelTargets() []*auth.Auth {
 // 不必在一次巡检里连做两个动作。
 //
 // travelMu 串行化：同一时刻只允许一趟巡检在跑。定时时点、手动「一键猫猫旅行」、
-// 启动补跑三条入口可能在启动瞬间撞在一起（例如恰好在 09:00 重启），两趟并发
+// 启动补跑三条入口可能在启动瞬间撞在一起（例如恰好在 09:30 重启），两趟并发
 // 会对同一账号各查一次状态、然后各自 depart 一次（重复写操作）。撞车时后来的
 // 那趟直接放弃——前一趟做的是同样的事，不会漏。
 func (s *Scheduler) runTravelSubset(ctx context.Context, targets []*auth.Auth, catchUp bool) {

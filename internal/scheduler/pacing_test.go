@@ -8,11 +8,11 @@ import (
 // 包级节奏的**初始值必须来自 config.default.json**（不是散落的字面量）。
 func TestPacingDefaultsComeFromDefaultConfig(t *testing.T) {
 	d := schedDefaults()
-	if d.CheckinAccountDelayDur != 3*time.Second {
-		t.Errorf("checkin_account_delay=%v want 3s（应来自 config.default.json）", d.CheckinAccountDelayDur)
+	if d.CheckinAccountDelayDur != 30*time.Second {
+		t.Errorf("checkin_account_delay=%v want 30s（应来自 config.default.json）", d.CheckinAccountDelayDur)
 	}
-	if d.TravelAccountDelayDur != 800*time.Millisecond || d.ActivityAccountDelayDur != 800*time.Millisecond {
-		t.Errorf("travel/activity account delay=%v/%v want 800ms",
+	if d.TravelAccountDelayDur != 30*time.Second || d.ActivityAccountDelayDur != 5*time.Second {
+		t.Errorf("travel/activity account delay=%v/%v want 30s/5s",
 			d.TravelAccountDelayDur, d.ActivityAccountDelayDur)
 	}
 	if d.CheckinRefreshSkewDur != 10*time.Minute || d.WakeupGraceDur != 5*time.Second {

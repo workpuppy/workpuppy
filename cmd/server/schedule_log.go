@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// scheduleTimes 把 ["09:00","21:00"] 渲染成 "09:00, 21:00"（空则 "（默认）"）。
+// scheduleTimes 把 ["09:30","21:30"] 渲染成 "09:30, 21:30"（空则 "（默认）"）。
 func scheduleTimes(times []string) string {
 	if len(times) == 0 {
 		return "（默认）"

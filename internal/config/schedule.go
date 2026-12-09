@@ -46,14 +46,14 @@ type Schedule struct {
 	// RandomDelayMinutes spreads each enabled daily slot within its scheduled
 	// hour. Zero preserves the exact-hour schedule; the supported maximum is 60.
 	RandomDelayMinutes int `json:"random_delay_minutes"`
-	// SpreadWindow 账号之间的随机分布窗口（时长字符串，如 "15m"）：
+	// SpreadWindow 账号之间的随机分布窗口（时长字符串，如 "30m"）：
 	// 定时任务到点后，每个账号的执行时刻 = 时点 + uniform(0, SpreadWindow)，
-	// 避免整池账号在同一秒打上游。空 = 默认 15m；"0" = 关闭（回到固定间隔顺序执行）。
+	// 避免整池账号在同一秒打上游。空 = 默认 30m；"0" = 关闭（回到固定间隔顺序执行）。
 	// 与上面的 RandomDelayMinutes 分工：那个抖的是**整批起点**的小偏移，
 	// 这个摊的是**账号之间**的分布。
 	SpreadWindow string `json:"spread_window"`
 	// IntraRequestJitterMin/Max 同一账号内连续请求之间的随机间隔区间（时长字符串，
-	// 如 "1s" / "3s"）。签到链路「刷新 → 签到 → 查余额」、旅行「查有无猫 → 查状态 →
+	// 如 "10s" / "30s"）。签到链路「刷新 → 签到 → 查余额」、旅行「查有无猫 → 查状态 →
 	// 派出/领奖」这些同号同秒背靠背的请求，各步之间按 uniform[min,max] 等待。
 	// 两者都 "0" = 关闭；min>max 在加载期报错。
 	IntraRequestJitterMin string `json:"intra_request_jitter_min"`
@@ -61,9 +61,9 @@ type Schedule struct {
 
 	// ── 遍历节奏（时长字符串；"0" = 关闭/不等）────────────────────────────
 	// 这些以前硬编码在 internal/scheduler 里，现在统一由 config.default.json 提供。
-	CheckinAccountDelay  string `json:"checkin_account_delay"`  // 签到相邻账号最小间隔（默认 3s）
-	TravelAccountDelay   string `json:"travel_account_delay"`   // 旅行相邻账号间隔（默认 800ms）
-	ActivityAccountDelay string `json:"activity_account_delay"` // 活跃上报相邻账号间隔（默认 800ms）
+	CheckinAccountDelay  string `json:"checkin_account_delay"`  // 签到相邻账号最小间隔（默认 30s）
+	TravelAccountDelay   string `json:"travel_account_delay"`   // 旅行相邻账号间隔（默认 30s）
+	ActivityAccountDelay string `json:"activity_account_delay"` // 活跃上报相邻账号间隔（默认 5s）
 	CheckinRefreshSkew   string `json:"checkin_refresh_skew"`   // 签到前多久判定 token 将过期（默认 10m）
 	// BalanceRefreshInterval 定期刷新所有账号余额的间隔（时长字符串，默认 30m；"0" = 关闭）。
 	// 每次逐号调用只读 billing 接口（UserResource），把权威余额回写池；负差额会记进
@@ -125,7 +125,7 @@ type Schedule struct {
 	// 纳管账号时**（扫码加号 / 手工放凭证文件），如果发现"今天已经过点、但签到或猫猫
 	// 旅行还没做完"，立刻按正常节奏补一轮。
 	//
-	// 解决的是两种空洞：升级通常几分钟，正好盖住 09:00 这种时点；新号若在当天最后一个
+	// 解决的是两种空洞：升级通常几分钟，正好盖住 09:30 这种时点；新号若在当天最后一个
 	// 时点之后才入池，当天同样等于白给。而签到 / 旅行都按上游自然日结算，错过当天
 	// 补不回来（详见 internal/scheduler/startup.go）。
 	// 缺省 true；不想在启动/加号瞬间产生上游流量时置 false。
@@ -264,12 +264,12 @@ func (s *Schedule) schedulePairs() []struct {
 		minutes *[]int
 		def     []string
 	}{
-		{"checkin", &s.CheckinTime, &s.CheckinAt, []string{"09:00", "21:00"}},
-		{"travel", &s.TravelTime, &s.TravelAt, []string{"09:00", "21:00"}},
-		{"activity", &s.ActivityTime, &s.ActivityAt, []string{"10:00"}},
-		{"keepalive", &s.KeepaliveTime, &s.KeepaliveAt, []string{"22:00"}},
-		{"school", &s.SchoolTime, &s.SchoolAt, []string{"12:00"}},
-		{"cat", &s.CatTime, &s.CatAt, []string{"01:00"}},
+		{"checkin", &s.CheckinTime, &s.CheckinAt, []string{"09:30", "21:30"}},
+		{"travel", &s.TravelTime, &s.TravelAt, []string{"09:30", "21:30"}},
+		{"activity", &s.ActivityTime, &s.ActivityAt, []string{"10:30"}},
+		{"keepalive", &s.KeepaliveTime, &s.KeepaliveAt, []string{"22:30"}},
+		{"school", &s.SchoolTime, &s.SchoolAt, []string{"12:30"}},
+		{"cat", &s.CatTime, &s.CatAt, []string{"01:30"}},
 	}
 }
 

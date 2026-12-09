@@ -21,10 +21,10 @@ func TestDefaultComesFromExampleConfig(t *testing.T) {
 	if c.Upstream.RPCTimeoutSeconds != 120 || c.Upstream.ClientName != "WorkBuddy" {
 		t.Errorf("upstream 默认值不来自示例：%+v", c.Upstream)
 	}
-	if got := strings.Join(c.Schedule.CheckinTime, ","); got != "09:00,21:00" {
+	if got := strings.Join(c.Schedule.CheckinTime, ","); got != "09:30,21:30" {
 		t.Errorf("排程默认值不来自示例：%s", got)
 	}
-	if c.Schedule.SpreadWindow != "15m" || c.Schedule.IntraRequestJitterMin != "1s" {
+	if c.Schedule.SpreadWindow != "30m" || c.Schedule.IntraRequestJitterMin != "10s" {
 		t.Errorf("节奏默认值不来自示例：%+v", c.Schedule)
 	}
 	if c.SessionSticky.TTL != "30m" || !c.SessionSticky.Enabled {
@@ -52,7 +52,7 @@ func TestNormalizeIsNoOpOnDefaults(t *testing.T) {
 	if strings.Join(c.Schedule.CheckinTime, ",") != strings.Join(before.Schedule.CheckinTime, ",") {
 		t.Errorf("normalize 改了排程：%v → %v", before.Schedule.CheckinTime, c.Schedule.CheckinTime)
 	}
-	if c.SpreadWindowDur != 15*time.Minute || c.IntraJitterMinD != time.Second || c.IntraJitterMaxD != 3*time.Second {
+	if c.SpreadWindowDur != 30*time.Minute || c.IntraJitterMinD != 10*time.Second || c.IntraJitterMaxD != 30*time.Second {
 		t.Errorf("派生值不对：spread=%v jitter=%v~%v", c.SpreadWindowDur, c.IntraJitterMinD, c.IntraJitterMaxD)
 	}
 }
@@ -67,10 +67,10 @@ func TestLegacyHoursKeysIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("未知字段不应导致加载失败: %v", err)
 	}
-	if got := strings.Join(c.Schedule.CheckinTime, ","); got != "09:00,21:00" {
+	if got := strings.Join(c.Schedule.CheckinTime, ","); got != "09:30,21:30" {
 		t.Errorf("旧键不应生效，应回落默认：checkin_time=%s", got)
 	}
-	if got := strings.Join(c.Schedule.CatTime, ","); got != "01:00" {
+	if got := strings.Join(c.Schedule.CatTime, ","); got != "01:30" {
 		t.Errorf("旧键不应生效，应回落默认：cat_time=%s", got)
 	}
 }
@@ -103,7 +103,7 @@ func TestLoadFallsBackPerProperty(t *testing.T) {
 	if c.Pool.ExpiringSoonWindow != "168h" || c.AuthDir != "./auths" {
 		t.Errorf("未写的键应取默认值：expiring_soon_window=%q auth_dir=%q", c.Pool.ExpiringSoonWindow, c.AuthDir)
 	}
-	if got := strings.Join(c.Schedule.CheckinTime, ","); got != "09:00,21:00" {
+	if got := strings.Join(c.Schedule.CheckinTime, ","); got != "09:30,21:30" {
 		t.Errorf("未写的排程应取默认值：%s", got)
 	}
 	// 显式写 0 仍然是 0（"0 = 关闭/不限"这类语义不能被默认值覆盖）
@@ -275,7 +275,7 @@ func TestSpreadWindowAndJitterParsed(t *testing.T) {
 	}
 }
 
-// 缺省值：spread_window=15m、jitter=1s~3s（用户要求的默认区间）。
+// 缺省值：spread_window=30m、jitter=10s~30s（用户要求的默认区间）。
 func TestSpreadAndJitterDefaults(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "c.json")
@@ -284,11 +284,11 @@ func TestSpreadAndJitterDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.SpreadWindowDur != 15*time.Minute {
-		t.Errorf("spread_window 默认 = %v want 15m", c.SpreadWindowDur)
+	if c.SpreadWindowDur != 30*time.Minute {
+		t.Errorf("spread_window 默认 = %v want 30m", c.SpreadWindowDur)
 	}
-	if c.IntraJitterMinD != time.Second || c.IntraJitterMaxD != 3*time.Second {
-		t.Errorf("jitter 默认 = %v~%v want 1s~3s", c.IntraJitterMinD, c.IntraJitterMaxD)
+	if c.IntraJitterMinD != 10*time.Second || c.IntraJitterMaxD != 30*time.Second {
+		t.Errorf("jitter 默认 = %v~%v want 10s~30s", c.IntraJitterMinD, c.IntraJitterMaxD)
 	}
 }
 
@@ -470,21 +470,21 @@ func TestScheduleEnabledByDefault(t *testing.T) {
 		t.Errorf("travel/activity enabled defaults want true/true, got %v/%v",
 			c.Schedule.TravelEnabled, c.Schedule.ActivityEnabled)
 	}
-	if got := strings.Join(c.Schedule.TravelTime, ","); got != "09:00,21:00" {
-		t.Errorf("travel_time=%s want 09:00,21:00", got)
+	if got := strings.Join(c.Schedule.TravelTime, ","); got != "09:30,21:30" {
+		t.Errorf("travel_time=%s want 09:30,21:30", got)
 	}
-	if got := strings.Join(c.Schedule.ActivityTime, ","); got != "10:00" {
-		t.Errorf("activity_time=%s want 10:00", got)
+	if got := strings.Join(c.Schedule.ActivityTime, ","); got != "10:30" {
+		t.Errorf("activity_time=%s want 10:30", got)
 	}
-	if got := strings.Join(c.Schedule.SchoolTime, ","); got != "12:00" {
-		t.Errorf("school_time=%s want 12:00", got)
+	if got := strings.Join(c.Schedule.SchoolTime, ","); got != "12:30" {
+		t.Errorf("school_time=%s want 12:30", got)
 	}
-	if got := strings.Join(c.Schedule.CatTime, ","); got != "01:00" {
-		t.Errorf("cat_time=%s want 01:00", got)
+	if got := strings.Join(c.Schedule.CatTime, ","); got != "01:30" {
+		t.Errorf("cat_time=%s want 01:30", got)
 	}
 	// 解析出的分钟数（scheduler 直接用这些）。
-	if len(c.Schedule.TravelAt) != 2 || c.Schedule.TravelAt[0] != 9*60 || c.Schedule.TravelAt[1] != 21*60 {
-		t.Errorf("travel_at=%v want [540 1260]", c.Schedule.TravelAt)
+	if len(c.Schedule.TravelAt) != 2 || c.Schedule.TravelAt[0] != 9*60+30 || c.Schedule.TravelAt[1] != 21*60+30 {
+		t.Errorf("travel_at=%v want [570 1290]", c.Schedule.TravelAt)
 	}
 	if !c.Schedule.SchoolEnabled || !c.Schedule.CatEnabled {
 		t.Errorf("school/cat enabled defaults want true/true, got %v/%v",
@@ -573,11 +573,11 @@ func TestScheduleExplicitDisable(t *testing.T) {
 		t.Errorf("want both disabled: %+v", c.Schedule)
 	}
 	// 时刻仍回落默认值（禁用与默认值互不干扰：重新启用无需补配时刻）。
-	if got := strings.Join(c.Schedule.CheckinTime, ","); got != "09:00,21:00" {
-		t.Errorf("checkin_time=%s want default 09:00,21:00 even when disabled", got)
+	if got := strings.Join(c.Schedule.CheckinTime, ","); got != "09:30,21:30" {
+		t.Errorf("checkin_time=%s want default 09:30,21:30 even when disabled", got)
 	}
-	if got := strings.Join(c.Schedule.KeepaliveTime, ","); got != "22:00" {
-		t.Errorf("keepalive_time=%s want default 22:00 even when disabled", got)
+	if got := strings.Join(c.Schedule.KeepaliveTime, ","); got != "22:30" {
+		t.Errorf("keepalive_time=%s want default 22:30 even when disabled", got)
 	}
 }
 
@@ -597,11 +597,11 @@ func TestScheduleTravelActivityExplicitDisable(t *testing.T) {
 		t.Errorf("checkin/keepalive should stay enabled: %+v", c.Schedule)
 	}
 	// 时刻仍回落默认。
-	if got := strings.Join(c.Schedule.TravelTime, ","); got != "09:00,21:00" {
-		t.Errorf("travel_time=%s want default 09:00,21:00 even when disabled", got)
+	if got := strings.Join(c.Schedule.TravelTime, ","); got != "09:30,21:30" {
+		t.Errorf("travel_time=%s want default 09:30,21:30 even when disabled", got)
 	}
-	if got := strings.Join(c.Schedule.ActivityTime, ","); got != "10:00" {
-		t.Errorf("activity_time=%s want default 10:00 even when disabled", got)
+	if got := strings.Join(c.Schedule.ActivityTime, ","); got != "10:30" {
+		t.Errorf("activity_time=%s want default 10:30 even when disabled", got)
 	}
 }
 
@@ -685,17 +685,17 @@ func TestScheduleEmptyTimesFallsBackToDefault(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Join(c.Schedule.CheckinTime, ","); got != "09:00,21:00" {
-				t.Errorf("checkin_time=%s want default 09:00,21:00", got)
+			if got := strings.Join(c.Schedule.CheckinTime, ","); got != "09:30,21:30" {
+				t.Errorf("checkin_time=%s want default 09:30,21:30", got)
 			}
-			if got := strings.Join(c.Schedule.KeepaliveTime, ","); got != "22:00" {
-				t.Errorf("keepalive_time=%s want default 22:00", got)
+			if got := strings.Join(c.Schedule.KeepaliveTime, ","); got != "22:30" {
+				t.Errorf("keepalive_time=%s want default 22:30", got)
 			}
-			if got := strings.Join(c.Schedule.TravelTime, ","); got != "09:00,21:00" {
-				t.Errorf("travel_time=%s want default 09:00,21:00", got)
+			if got := strings.Join(c.Schedule.TravelTime, ","); got != "09:30,21:30" {
+				t.Errorf("travel_time=%s want default 09:30,21:30", got)
 			}
-			if got := strings.Join(c.Schedule.ActivityTime, ","); got != "10:00" {
-				t.Errorf("activity_time=%s want default 10:00", got)
+			if got := strings.Join(c.Schedule.ActivityTime, ","); got != "10:30" {
+				t.Errorf("activity_time=%s want default 10:30", got)
 			}
 			if !c.Schedule.CheckinEnabled || !c.Schedule.KeepaliveEnabled {
 				t.Errorf("empty times must not imply disabled: %+v", c.Schedule)

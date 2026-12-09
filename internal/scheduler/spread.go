@@ -12,7 +12,7 @@
 //   - 结果：整批必然落在窗口内，间隔没有固定周期，也没有「每段一个」的刻意均匀。
 //
 // 窗口由**设置项**给定：`config.json` 的 `schedule.spread_window`（时长字符串，
-// 如 "15m"；"0" 表示关闭）。排障时也可用环境变量临时覆盖：
+// 如 "30m"；"0" 表示关闭）。排障时也可用环境变量临时覆盖：
 //
 //	WP_TASK_SPREAD=20m   # 临时改窗口
 //	WP_TASK_SPREAD=0     # 临时关闭
@@ -27,12 +27,6 @@ import (
 	"strings"
 	"time"
 )
-
-// spreadWindowDefault 未配置 `schedule.spread_window` 时使用的窗口。
-//
-// 15 分钟是「够散但不至于跨出这一小时」的折中：窗口要明显小于 1 小时，否则下一个
-// 整点的任务会与上一轮重叠；同时远大于单账号请求耗时，几百个账号也不会挤在前几秒。
-const spreadWindowDefault = 15 * time.Minute
 
 // spreadRandInt63n 随机源（[0,n)）。包级变量便于测试注入确定值。
 var spreadRandInt63n = func(n int64) int64 {
@@ -170,7 +164,7 @@ func sortDurations(d []time.Duration) {
 // 这些请求同一账号、同一域名、同一秒内背靠背发出——比"整批账号挤在一起"更像机器。
 //
 // 间隔区间由 config.json 的 `schedule.intra_request_jitter_min/max` 决定
-// （默认 1s~3s；两者都设 0 = 关闭）。取值语义：
+// （默认 10s~30s；两者都设 0 = 关闭）。取值语义：
 //   - 每次等待 = uniform[min, max]；
 //   - max <= min 时退化为固定间隔 min（配置里 min>max 会在加载期报错）；
 //   - 两个都为 0 → 不等待（测试与排障用）。

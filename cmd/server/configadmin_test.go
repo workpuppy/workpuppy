@@ -144,8 +144,8 @@ func TestConfigStoreSaveAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := snap.Values["schedule"].(map[string]any)["checkin_time"].([]any)
-	if len(got) != 2 || got[0] != "09:00" {
-		t.Fatalf("恢复默认后 = %v（want 09:00,21:00）", got)
+	if len(got) != 2 || got[0] != "09:30" {
+		t.Fatalf("恢复默认后 = %v（want 09:30,21:30）", got)
 	}
 
 	// 单字段非法：不写盘、返回字段错误

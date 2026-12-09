@@ -332,7 +332,7 @@ func (p *Pool) NoteModelCost(uid, model string, credit float64, tokens int) {
 	// P1-A credits 签到外回写：credit 是本次请求的**消耗量**（上游 usage.credit，
 	// handler 侧 stats.Credit()/usageCreditTotal），不是剩余余额。顺手扣减 credits
 	// 与 creditsExpiring，让三因子里的两个余额因子随消耗实时收敛——旧口径只在
-	// 签到（每天 09:00/21:00 两次）刷新，两次签到之间（最长 12h）高消耗号持续
+	// 签到（每天 09:30/21:30 两次）刷新，两次签到之间（最长 12h）高消耗号持续
 	// 高权重直到打空撞 402；global 账号不签到，credits 曾是终身冻结。
 	// 签到仍定期覆盖（ReenableIfCredits/SetCreditsDetailed 以 authoritative 余额
 	// 重置），扣减只是两次签到之间的内插估计；credit=0（免费请求）不动余额。

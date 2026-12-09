@@ -149,7 +149,7 @@ type entry struct {
 	// 是 credits 的一部分（credits = creditsExpiring + 长期积分）。选号权重对其
 	// 额外加成：优先消耗快过期积分，避免官方活动赠送的奖励积分到期作废
 	// （issue:积分过期）。持久化（stateAccount.CreditsExpiring）：重启后到下次
-	// 签到之间第四因子（weightOf ×8）不应失忆——签到 09:00/21:00 定期刷新，
+	// 签到之间第四因子（weightOf ×8）不应失忆——签到 09:30/21:30 定期刷新，
 	// 窗口外重启会丢快过期积分偏好，可能让奖励积分到期作废。
 	creditsExpiring int64
 	successCount    int64 // 累计成功
