@@ -1,6 +1,8 @@
 package server
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,11 +12,19 @@ import (
 )
 
 // 上游拒绝凭证（401 auth_rejected / 12153 session_dead）→ 池侧立即标记 token 失效
-// 并移出选号（懒判定），不再等连续 N 次。
+// 并移出选号（懒判定），且标记**同时写进 auth 文件**（重启后仍有效）。
 func TestWireAuthFailureHookMarksPool(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "workbuddy-u1.json")
+	a := auth.NewFromLogin("u1", "", "号", "at", "rt", "copilot.tencent.com", "cn", 4102444800)
+	a.FilePath = fp
+	if err := a.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+
 	p := pool.New("")
 	t.Cleanup(p.Close)
-	p.Add(auth.NewFromLogin("u1", "", "号", "at", "rt", "copilot.tencent.com", "cn", 4102444800))
+	p.Add(a)
 
 	up := upstream.New()
 	WireAuthFailureHook(p, up)
@@ -46,6 +56,15 @@ func TestWireAuthFailureHookMarksPool(t *testing.T) {
 	if !strings.Contains(st.TokenInvalidReason, "auth_rejected") ||
 		!strings.Contains(st.TokenInvalidReason, "401 Authorization Required") {
 		t.Fatalf("原因应带分类与上游原文摘要，实际 %q", st.TokenInvalidReason)
+	}
+
+	// 内存 + auth 文件双写：文件里必须能看到这个结论（重启后据此恢复）。
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"token_invalid": true`) {
+		t.Fatalf("auth 文件应写入 token_invalid：%s", raw)
 	}
 }
 

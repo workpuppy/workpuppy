@@ -463,33 +463,40 @@ func reasonIsCredential(reason string) bool {
 // 调用方必须已持有 p.mu；Add 与 SyncToDir 共用此 upsert 逻辑。
 func (p *Pool) upsertLocked(a *auth.Auth) {
 	if e, ok := p.byUID[a.UID]; ok {
-		// 新凭证到达 = 重新扫码/接码覆盖了 auth 文件 → 解除「凭证失效」内存标记
-		// （用户明确要的"重登即恢复"）。判据只看 accessToken 是否**真的变了**：
-		// watcher 在目录任何变化时都会整份重解析，若按"文件被读过/被 touch"就放行，
-		// 一个只是被 touch 的死号会被反复放回池里打上游。
+		// 新凭证到达（重新扫码/接码覆盖了 auth 文件）→ 凭证失效标记随文件一起"归零"：
+		// 新 Auth 里没有 token_invalid 键，换上去就干净了；反之若文件仍带标记
+		// （watcher 只是重扫同一份死凭证），新 Auth 依然带标记，失效状态维持。
+		// 这里只需要处理池侧状态：连续凭证失败计数清零 + 凭证类系统禁用自动解除。
 		//
-		// 用 AccessTokenValue() 取值：e.a 的 token 字段由 refresh 在 a.mu 内改写，
-		// 直读字段会构成数据竞争（本函数只持 p.mu，不持 a.mu）。
-		if e.tokenInvalid {
-			oldTok := e.a.AccessTokenValue()
-			if newTok := a.AccessTokenValue(); newTok != "" && newTok != oldTok {
-				p.clearTokenInvalidLocked(e)
-				log.Printf("INFO: [pool] %s 收到新凭证（auth 文件已更新）→ 解除「凭证失效」标记，重新入池",
-					logfmt.Label(a.UID, a.Nickname))
-				// 凭证类系统禁用也要一并解除：chat 撞 12153 会走 Disable（终态），
-				// 若不在这里自动解，用户"重新扫码"后账号依旧停在「系统禁用」，还得再点
-				// 一次「启用」——本轮诉求正是"重登即恢复"。只认 credential 类 reason，
-				// 手工禁用与 WAF/11140 封禁不受影响（那些重登也救不回来）。
-				if e.disabled && e.disabledSource == DisabledBySystem && reasonIsCredential(e.reason) {
-					wasReason := e.reason
-					p.setDisabledLocked(e, false, "", "")
-					log.Printf("INFO: [pool] %s 新凭证到达 → 同时解除凭证类系统禁用（原：%s）",
-						logfmt.Label(a.UID, a.Nickname), wasReason)
-				}
-			}
+		// 判据只看 accessToken 是否**真的变了**：watcher 在目录任何变化时都会整份
+		// 重解析，若按"文件被读过/被 touch"就放行，一个只被 touch 的死号会被反复
+		// 放回池里打上游。用 AccessTokenValue() 取值（e.a 的 token 由 refresh 在 a.mu
+		// 内改写，直读字段会构成数据竞争；本函数只持 p.mu）。
+		if oldTok := e.a.AccessTokenValue(); a.AccessTokenValue() != "" && a.AccessTokenValue() != oldTok {
+			p.clearCredentialFailuresLocked(e, a)
 		}
 		e.a = a // 保留 credits/cooling 状态
 		return
 	}
 	p.byUID[a.UID] = &entry{a: a}
+}
+
+// clearCredentialFailuresLocked 新凭证到达时清掉「旧凭证的失败史」：连续凭证失败计数
+// 归零，凭证类系统禁用自动解除（用户诉求正是"重登即恢复"）。调用方必须已持 p.mu。
+//
+// 只动凭证类：手工禁用与 WAF/11140 封禁不受影响 —— 那些重登也救不回来，自动解除
+// 只会让死号反复被选中。凭证失效标记本身不在这里清：它跟着 e.a 换新自动消失。
+func (p *Pool) clearCredentialFailuresLocked(e *entry, a *auth.Auth) {
+	if e.sessionDeadFails != 0 {
+		e.sessionDeadFails = 0
+		p.dirty.Store(true)
+		log.Printf("INFO: [pool] %s 收到新凭证（auth 文件已更新）→ 连续凭证失败计数清零",
+			logfmt.Label(a.UID, a.Nickname))
+	}
+	if e.disabled && e.disabledSource == DisabledBySystem && reasonIsCredential(e.reason) {
+		wasReason := e.reason
+		p.setDisabledLocked(e, false, "", "")
+		log.Printf("INFO: [pool] %s 新凭证到达 → 同时解除凭证类系统禁用（原：%s）",
+			logfmt.Label(a.UID, a.Nickname), wasReason)
+	}
 }

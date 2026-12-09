@@ -48,7 +48,7 @@ func main() {
 	up.GlobalEnabled = true
 
 	var rows []row
-	okN, alreadyN, failN := 0, 0, 0
+	okN, alreadyN, failN, skipN := 0, 0, 0, 0
 	for _, f := range files {
 		r := row{file: filepath.Base(f)}
 		raw, err := os.ReadFile(f)
@@ -67,6 +67,15 @@ func main() {
 		}
 		a.FilePath = f
 		r.uid, r.nick = a.UID, a.Nickname
+
+		// 已被上游判「凭证失效」的号跳过：标记写在 auth 文件顶层 token_invalid 键，
+		// 拿它再打一次签到只会白撞 401、推高风控分；重新扫码/接码覆盖文件后标记自动消失。
+		if a.TokenInvalidValue() {
+			r.status, r.detail = "SKIPPED", "token_invalid（需重新扫码/接码）"
+			skipN++
+			rows = append(rows, r)
+			continue
+		}
 
 		// refresh 过期 token
 		if a.NeedsRefresh(2 * 3600) {
@@ -115,7 +124,7 @@ func main() {
 		fmt.Printf("%-36s | %-11s | %-12s | %-6s | %s\n",
 			logfmt.Truncate(r.uid, 36), logfmt.Truncate(r.nick, 11), r.status, remain, r.detail)
 	}
-	fmt.Printf("\ntotal=%d ok=%d already=%d fail=%d\n", len(rows), okN, alreadyN, failN)
+	fmt.Printf("\ntotal=%d ok=%d already=%d skip=%d fail=%d\n", len(rows), okN, alreadyN, skipN, failN)
 }
 
 // idempotentCodes 幂等/不适用**业务码数字**（裸数字，同时覆盖 doJSON 拼出的

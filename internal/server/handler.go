@@ -1305,6 +1305,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		h.cfg.Pool.NoteSuccess(acct.UID)
+		// 这次成功是「凭证又能用了」的最强证据：连带解除凭证失效标记（含写回 auth
+		// 文件），否则重启后文件里的旧标记又会把好号挡在选号之外。
+		// 只在确有标记时才写盘（正常成功路径零 IO）。
+		if acct.TokenInvalidValue() {
+			if err := acct.ClearTokenInvalid(); err != nil {
+				log.Printf("WARN: [server] 解除凭证失效标记失败 acct=%s: %v",
+					logfmt.Label(acct.UID, acct.Nickname), err)
+			}
+		}
 		// 本次实际承接账号（定点验证回显用）。必须在写响应体之前落头：流式分支随后就
 		// 由 StreamHint 发 SSE 头，非流式分支走 writeJSON，两处都在此之后。
 		w.Header().Set(servedAccountHeader, acct.UID)

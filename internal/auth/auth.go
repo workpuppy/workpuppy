@@ -62,6 +62,20 @@ type Auth struct {
 	// 那会让低权重的号一直闲置，积分用不完就过期（正是 #187 另一半诉求要避免的）。
 	// 硬门槛（冷却 / 熔断 / 禁用 / 在途占满）与成本分层不受本字段影响。
 	Weight float64
+
+	// TokenInvalid 「凭证已被上游拒绝」标记（懒判定）。来源：auth 文件顶层
+	// `token_invalid` 键 —— 由 pool.MarkTokenInvalid 在任一次上游 401/12153 时**写回
+	// 文件**（内存与文件双写），所以重启后依然有效，不用再白撞一次上游。
+	//
+	// 清除只认「凭证变了」或人工复位：重新扫码/接码覆盖 auth 文件（新检查发现
+	// accessToken 变化）、或者面板点「启用」——都会把这三个键从文件里删掉。
+	// 为什么必须落到文件：auths 目录是凭证真相，标记跟着凭证走；只放内存的话，
+	// 容器一重启死号又会回到池里被选中。
+	TokenInvalid bool
+	// TokenInvalidReason 判定原因（分类 + 上游原文摘要，单行）。
+	TokenInvalidReason string
+	// TokenInvalidAt 判定时刻（Unix 秒）。
+	TokenInvalidAt int64
 }
 
 // 手写权重的取值区间：低于 MinWeight 等于「几乎不用」（但仍留一丝机会，与
@@ -163,6 +177,70 @@ func (a *Auth) RefreshTokenValue() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.RefreshToken
+}
+
+// TokenInvalidValue 加锁读取「凭证失效」标记（选号/状态快照/管理面统一经此取值）。
+func (a *Auth) TokenInvalidValue() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.TokenInvalid
+}
+
+// TokenInvalidInfo 读标记与原因、判定时刻（Unix 秒）；账号页 tooltip 用。
+func (a *Auth) TokenInvalidInfo() (invalid bool, reason string, at int64) {
+	if a == nil {
+		return false, "", 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.TokenInvalid, a.TokenInvalidReason, a.TokenInvalidAt
+}
+
+// MarkTokenInvalid 打「凭证已被上游拒绝」标记并**写回 auth 文件**（内存 + 文件双写）。
+//
+// 调用时机：任一次上游 401（auth_rejected）/ 12153（session dead）之后。为什么必须写文件：
+// auths 目录是凭证真相，标记跟着凭证走 —— 只放内存的话容器一重启死号又回池里被选中，
+// 等于每次部署都白撞一轮上游。
+//
+// 幂等：已标记时直接返回 nil（不刷新时间戳，避免每次失败都抖动文件 mtime 触发重扫）。
+// 文件写失败**不撤销**内存标记（账号仍要摘出选号），错误交回调用方记 WARN。
+func (a *Auth) MarkTokenInvalid(reason string, at time.Time) error {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	if a.TokenInvalid {
+		a.mu.Unlock()
+		return nil
+	}
+	a.TokenInvalid = true
+	a.TokenInvalidReason = strings.TrimSpace(reason)
+	a.TokenInvalidAt = at.Unix()
+	a.mu.Unlock()
+	return a.SaveAtomic()
+}
+
+// ClearTokenInvalid 解除标记并写回文件（新凭证已覆盖文件时无变更，可直接跳过）。
+//
+// 解除点：auth 文件被重新扫码/接码覆盖（新 accessToken）；任一次上游调用成功；
+// 面板点「启用」。三处都在**凭证层面**证明它又能用了，所以标记必须跟着一起消失。
+func (a *Auth) ClearTokenInvalid() error {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	was := a.TokenInvalid
+	a.TokenInvalid = false
+	a.TokenInvalidReason = ""
+	a.TokenInvalidAt = 0
+	a.mu.Unlock()
+	if !was {
+		return nil
+	}
+	return a.SaveAtomic()
 }
 
 // globalEnabled 全局开关：global realm 是否路由（D5 双保险）。
@@ -291,6 +369,10 @@ func Parse(raw []byte) (*Auth, error) {
 			Proxy string `json:"proxy"`
 			// Weight 顶层 weight（手写权重，面板写入；见 Auth.Weight）。
 			Weight float64 `json:"weight"`
+			// TokenInvalid 凭证失效标记（顶层，pool 写入；见 Auth.TokenInvalid）。
+			TokenInvalid       bool   `json:"token_invalid"`
+			TokenInvalidReason string `json:"token_invalid_reason"`
+			TokenInvalidAt     int64  `json:"token_invalid_at"`
 		}
 		if err := json.Unmarshal(raw, &n); err != nil {
 			return nil, fmt.Errorf("storage_parse_error: %w", err)
@@ -307,6 +389,10 @@ func Parse(raw []byte) (*Auth, error) {
 			DeviceToken:  n.DeviceToken,
 			ProxyName:    strings.TrimSpace(n.Proxy),
 			Weight:       sanitizeWeight(n.Weight),
+
+			TokenInvalid:       n.TokenInvalid,
+			TokenInvalidReason: strings.TrimSpace(n.TokenInvalidReason),
+			TokenInvalidAt:     n.TokenInvalidAt,
 		}
 	} else {
 		var f struct {
@@ -325,6 +411,11 @@ func Parse(raw []byte) (*Auth, error) {
 			// 单独成组（上方空行）是为了不改动既有字段的对齐 —— 补丁切片只描述
 			// 自己的增量，gofmt 顺手重排别人的行会让前一个补丁的「已应用」判定失效。
 			Weight float64 `json:"weight"`
+
+			// TokenInvalid 凭证失效标记（顶层，pool 写入；见 Auth.TokenInvalid）。
+			TokenInvalid       bool   `json:"token_invalid"`
+			TokenInvalidReason string `json:"token_invalid_reason"`
+			TokenInvalidAt     int64  `json:"token_invalid_at"`
 		}
 		if err := json.Unmarshal(raw, &f); err != nil {
 			return nil, fmt.Errorf("storage_parse_error: %w", err)
@@ -341,6 +432,10 @@ func Parse(raw []byte) (*Auth, error) {
 			DeviceToken:  f.DeviceToken,
 			ProxyName:    strings.TrimSpace(f.Proxy),
 			Weight:       sanitizeWeight(f.Weight),
+
+			TokenInvalid:       f.TokenInvalid,
+			TokenInvalidReason: strings.TrimSpace(f.TokenInvalidReason),
+			TokenInvalidAt:     f.TokenInvalidAt,
 		}
 	}
 	if strings.TrimSpace(a.AccessToken) == "" {
@@ -391,6 +486,18 @@ func (a *Auth) SaveAtomic() error {
 	// 手改过的文件也不会因此多出 weight: 1 这种噪音）。
 	if a.Weight != 0 {
 		doc["weight"] = a.Weight
+	}
+	// TokenInvalid 只在已判失效时写回（伴随原因与时刻）：**刷新 token 会整份重建文件**，
+	// 不保留就等于把"这个号已被上游拒绝"的结论抹掉，死号下一轮又被选中。
+	// 未标记时不写任何键 —— 重新扫码落盘（NewFromLogin）天然得到干净文件，标记随之消失。
+	if a.TokenInvalid {
+		doc["token_invalid"] = true
+		if a.TokenInvalidReason != "" {
+			doc["token_invalid_reason"] = a.TokenInvalidReason
+		}
+		if a.TokenInvalidAt > 0 {
+			doc["token_invalid_at"] = a.TokenInvalidAt
+		}
 	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

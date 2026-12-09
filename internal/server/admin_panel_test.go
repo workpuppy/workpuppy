@@ -393,7 +393,12 @@ func TestAdminPlaygroundForcedAccountStrictNoRotate(t *testing.T) {
 //  2. 文案里带上「上游已连续 N/阈值 次拒绝该凭证」——账号页此前看不见这段空窗；
 //  3. 池里只记 1 次（连续计数），不该一次就判死。
 func TestAdminPlaygroundForcedAccount401ReportsAuthFails(t *testing.T) {
+	dir := t.TempDir()
 	target := auth.NewFromLogin("123", "", "被拒号", "a1b2", "r1", "copilot.tencent.com", "cn", 4102444800)
+	target.FilePath = filepath.Join(dir, "workbuddy-123.json")
+	if err := target.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
 
 	p := pool.New("")
 	t.Cleanup(p.Close)
@@ -467,9 +472,16 @@ func TestAdminPlaygroundForcedAccount401ReportsAuthFails(t *testing.T) {
 // 里摘出来（InPool=false）、带 ⚠️，且 counts 里与禁用分开单列（解除动作不同：
 // 重登 vs 点启用）。
 func TestAdminAccountsShowsTokenInvalid(t *testing.T) {
+	dir := t.TempDir()
+	a777 := auth.NewFromLogin("777", "", "被拒号", "at", "rt", "copilot.tencent.com", "cn", 4102444800)
+	a777.FilePath = filepath.Join(dir, "workbuddy-777.json")
+	if err := a777.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+
 	p := pool.New("")
 	t.Cleanup(p.Close)
-	p.Add(auth.NewFromLogin("777", "", "被拒号", "at", "rt", "copilot.tencent.com", "cn", 4102444800))
+	p.Add(a777)
 	p.MarkTokenInvalid("777", "上游拒绝凭证（auth_rejected）：401 Authorization Required")
 
 	h := NewHandler(Config{Pool: p, Upstream: upstream.New(), AccessKeys: testAccessKeys(testAPIKey), AdminAuth: adminauth.MustNew(testAdminPW), AdminEnabled: true})

@@ -95,9 +95,9 @@ type Status struct {
 	DisabledSource string `json:"disabled_source,omitempty"`
 	// Resting 休养中：不接下游流量，但签到/上报/旅行/保活照跑（与 disabled 独立）。
 	Resting bool `json:"resting"`
-	// TokenInvalid 运行期「凭证已失效」标记（懒判定，不持久化）：上游任一次 401/12153
-	// 即置位，账号立即退出选号与自动任务；重新扫码覆盖 auth 文件 / 成功调用 / 手工
-	// 「启用」任一发生即自动解除。见 entry.tokenInvalid。
+	// TokenInvalid 凭证失效标记（内存 + auth 文件双写）：上游任一次 401/12153
+	// 即置位并立即退出选号与自动任务；重新扫码覆盖 auth 文件 / 成功调用 / 手工
+	// 「启用」任一发生即自动解除。见 auth.Auth.TokenInvalid。
 	TokenInvalid       bool      `json:"token_invalid,omitempty"`
 	TokenInvalidReason string    `json:"token_invalid_reason,omitempty"`
 	TokenInvalidAt     time.Time `json:"token_invalid_at,omitempty"`
@@ -242,20 +242,9 @@ type entry struct {
 	// 「上游持续故障 + 频繁重启」的组合重新学满 5 次；degradeUntil 持久化让降权期
 	// 重启不失忆（与 breakerUntil 同口径）。
 	consecutiveFails int
-	// tokenInvalid 运行期「凭证已失效」标记（懒判定）：任一次上游调用被 401（auth_rejected）
-	// 或 12153（session dead）拒绝即置位（见 Pool.MarkTokenInvalid）——该账号**立即**
-	// 退出选号与自动任务，账号页显示 ⚠️ 与「凭证失效」徽章，无需等连续 N 次。
-	//
-	// 与 disabled 的区别（为什么另开一个状态位）：
-	//   - 不持久化：重启后重新试一次（懒加载语义；凭证可能已在上游恢复）；
-	//   - 不改凭证、不写 auth 文件：auths 目录仍是"凭证真相"，只是这份凭证眼下不可用；
-	//   - **自愈**：重新扫码/接码覆盖 auth 文件（accessToken 变了）即自动解除，
-	//     任意一次成功调用（NoteSuccess）或手工「启用」也会解除。
-	// 连续计数（sessionDeadFails）仍然保留作观测/兜底，但生产路径上第一次被拒就会
-	// 走这里 —— 死号不该继续被选中、继续打上游。
-	tokenInvalid       bool
-	tokenInvalidReason string
-	tokenInvalidAt     time.Time
+	// 凭证失效标记不在本结构里：它属于**凭证**（auth.Auth.TokenInvalid，落盘于 auth 文件
+	// 顶层 token_invalid 键），entry 只通过 e.a.TokenInvalidValue() 读。这样重启后标记
+	// 跟着文件一起恢复，重新扫码覆盖文件时又跟着消失 —— 单一真相，不会内存/文件各说一套。
 	// degradeUntil 连败降权截止：非零且未到期时该账号不参与 normal 选号（临时
 	// 出池）。与冷却/熔断**取更长者不叠加**（healthy/degraded 判定统一取最远
 	// 截止），到期自动回池，无需显式复位。落盘仅未过期条目（同 breakerUntil）。
@@ -290,7 +279,7 @@ func (e *entry) modelCostOf(model string, now time.Time) (modelCostEntry, bool) 
 // 连败降权与冷却/熔断同入本判定（取更长者不叠加：三个截止是并列的或门，
 // 只要任一未到期即不可选，天然「并存取更远者」——不需要显式比较长短）。
 func (e *entry) healthy(now time.Time) bool {
-	if e.disabled || e.resting || e.tokenInvalid || e.refreshRiskActive(now) {
+	if e.disabled || e.resting || e.a.TokenInvalidValue() || e.refreshRiskActive(now) {
 		return false
 	}
 	if !e.until.IsZero() && now.Before(e.until) {
@@ -315,7 +304,7 @@ func (e *entry) healthy(now time.Time) bool {
 // 调用方负责 now 与冷却有效性的判断（本方法只看形态，不看冷却是否已过期）。
 func (e *entry) modelExempt() bool {
 	return len(e.modelCooldowns) > 0 &&
-		!e.disabled && !e.resting && !e.tokenInvalid && !e.refreshRiskActive(time.Now()) && e.breakerUntil.IsZero()
+		!e.disabled && !e.resting && !e.a.TokenInvalidValue() && !e.refreshRiskActive(time.Now()) && e.breakerUntil.IsZero()
 }
 
 // modelCooled 报告账号对指定 model 是否正处 6004 模型级冷却（该模型的独立冷却未过期）。

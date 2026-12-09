@@ -80,59 +80,61 @@ func (p *Pool) ClearSessionDead(uid string) {
 // 选中只会继续白打上游、继续推高风控分。连续计数（sessionDeadFails）保留作观测与
 // 兜底（钩子没接线的嵌入场景仍走老路径）。
 //
-// 只写内存：重启会重新试一次（懒）；解除条件见 ClearTokenInvalid。返回 (found, changed)。
+// 写入位置：**内存 + auth 文件双写**（Auth.TokenInvalid，文件顶层 token_invalid 键）——
+// 重启后标记跟着文件恢复，不会"部署一下就复活"；重新扫码/接码覆盖文件后标记随文件
+// 一起消失。解除条件见 ClearTokenInvalid。返回 (found, changed)。
 func (p *Pool) MarkTokenInvalid(uid, reason string) (found, changed bool) {
 	if uid == "" {
 		return false, false
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	// 标记属于凭证（auth.Auth），**文件 I/O 必须在池锁之外**：先短锁拿到 Auth，再
+	// 在锁外写文件。写失败不撤内存标记（账号仍要摘出选号），只记 WARN。
+	p.mu.RLock()
 	e, ok := p.byUID[uid]
-	if !ok {
+	var a *auth.Auth
+	if ok {
+		a = e.a
+	}
+	p.mu.RUnlock()
+	if !ok || a == nil {
 		return false, false
 	}
-	if e.tokenInvalid {
-		return true, false // 幂等：重复失败不再刷时间戳/日志
+	if a.TokenInvalidValue() {
+		return true, false // 幂等：重复失败不刷新时间戳（也避免每次抖动文件 mtime 触发重扫）
 	}
-	e.tokenInvalid = true
-	e.tokenInvalidReason = reason
-	e.tokenInvalidAt = time.Now()
-	log.Printf("WARN: [pool] %s 凭证被上游拒绝（%s）→ 立即移出选号与自动任务；重新扫码/接码覆盖 auth 文件后自动恢复",
-		logfmt.Label(uid, e.a.Nickname), reason)
+	if err := a.MarkTokenInvalid(reason, time.Now()); err != nil {
+		log.Printf("WARN: [pool] %s 凭证失效标记写回 auth 文件失败：%v（内存标记仍生效）",
+			logfmt.Label(uid, a.Nickname), err)
+	}
+	log.Printf("WARN: [pool] %s 凭证被上游拒绝（%s）→ 已标记 token 失效并移出选号与自动任务；重新扫码/接码覆盖 auth 文件后自动恢复",
+		logfmt.Label(uid, a.Nickname), reason)
 	return true, true
 }
 
-// ClearTokenInvalid 解除「凭证失效」内存标记，返回是否确实有变更。
+// ClearTokenInvalid 解除「凭证失效」标记（内存 + auth 文件），返回是否确实有变更。
 //
-// 三个解除点（缺一不可）：
-//   - auth 目录热加载发现**新 accessToken**（重新扫码/接码覆盖了文件）→ upsertLocked；
-//   - 任意一次上游调用成功（NoteSuccess，最强证据：账号还活着）；
-//   - 运维点「启用」（ClearDisabled，手动兜底，例如就地改好了文件但 token 没变）。
+// 解除点：重新扫码/接码覆盖 auth 文件（新 Auth 天然不带标记，这里只是兜底调用）、
+// 任一次上游调用成功、面板点「启用」。三者都意味着「这份凭证又能用了」。
 func (p *Pool) ClearTokenInvalid(uid string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.mu.RLock()
 	e, ok := p.byUID[uid]
-	if !ok || !e.tokenInvalid {
+	var a *auth.Auth
+	if ok {
+		a = e.a
+	}
+	p.mu.RUnlock()
+	if !ok || a == nil || !a.TokenInvalidValue() {
 		return false
 	}
-	p.clearTokenInvalidLocked(e)
+	if err := a.ClearTokenInvalid(); err != nil {
+		log.Printf("WARN: [pool] %s 解除凭证失效标记写回 auth 文件失败：%v（内存标记已清）",
+			logfmt.Label(uid, a.Nickname), err)
+	}
+	p.ClearSessionDead(uid) // 旧凭证的失败史不再适用（否则新 token 再吃 2 次就自动禁用）
 	return true
 }
 
-// clearTokenInvalidLocked 清标记本体（调用方必须已持 p.mu）。顺带把连续 12153 计数
-// 归零：新凭证/成功调用/手工启用都意味着「旧凭证的失败史」不再适用，否则新 token
-// 再吃 2 次 401 就会直接触发自动禁用，等于把自愈机制又绕回死路。
-func (p *Pool) clearTokenInvalidLocked(e *entry) {
-	e.tokenInvalid = false
-	e.tokenInvalidReason = ""
-	e.tokenInvalidAt = time.Time{}
-	if e.sessionDeadFails != 0 {
-		e.sessionDeadFails = 0
-		p.dirty.Store(true)
-	}
-}
-
-// TokenInvalidState 读「凭证失效」内存标记（管理面/测试用）。
+// TokenInvalidState 读「凭证失效」标记（管理面/测试用）。
 func (p *Pool) TokenInvalidState(uid string) (invalid bool, reason string, at time.Time, ok bool) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -140,7 +142,11 @@ func (p *Pool) TokenInvalidState(uid string) (invalid bool, reason string, at ti
 	if !ok {
 		return false, "", time.Time{}, false
 	}
-	return e.tokenInvalid, e.tokenInvalidReason, e.tokenInvalidAt, true
+	invalid, reason, atUnix := e.a.TokenInvalidInfo()
+	if atUnix > 0 {
+		at = time.Unix(atUnix, 0)
+	}
+	return invalid, reason, at, true
 }
 
 // ClearDisabled 解除禁用（**唯一**的解除入口，手动禁用与系统禁用都由此解除），
@@ -160,12 +166,6 @@ func (p *Pool) ClearDisabled(uid string) (found, changed bool, wasDisabled bool,
 	reason = e.reason
 	if e.disabled {
 		p.setDisabledLocked(e, false, "", "")
-		changed = true
-	}
-	// 「启用」同时解除内存的「凭证失效」标记：这是运维的手动兜底入口——就地换好了
-	// auth 文件但 accessToken 恰好没变、或确认上游已恢复时，不该被这个标记继续挡住。
-	if e.tokenInvalid {
-		p.clearTokenInvalidLocked(e)
 		changed = true
 	}
 	return true, changed, wasDisabled, reason
@@ -190,12 +190,7 @@ func (p *Pool) SetDisabled(uid string, disabled bool, reason string) (found, cha
 	if !disabled {
 		wasDisabled := e.disabled
 		p.setDisabledLocked(e, false, "", "")
-		// 与 ClearDisabled 同义：启用一并解除「凭证失效」标记（幂等）。
-		wasInvalid := e.tokenInvalid
-		if wasInvalid {
-			p.clearTokenInvalidLocked(e)
-		}
-		return true, wasDisabled || wasInvalid
+		return true, wasDisabled
 	}
 	if e.disabled && e.disabledSource == DisabledByManual && e.reason == reason {
 		return true, false
@@ -489,14 +484,6 @@ func (p *Pool) NoteSuccess(uid string) {
 		e.sessionDeadFails = 0
 		e.consecutiveFails = 0
 		e.degradeUntil = time.Time{}
-		// 成功调用是「账号还活着」的最强证据：一并解除内存的凭证失效标记
-		// （否则一个被误判的号会一直躺在账号页的「凭证失效」里，只能靠重登或启用解）。
-		if e.tokenInvalid {
-			e.tokenInvalid = false
-			e.tokenInvalidReason = ""
-			e.tokenInvalidAt = time.Time{}
-			log.Printf("INFO: [pool] %s 上游调用成功 → 解除「凭证失效」标记", logfmt.Label(uid, e.a.Nickname))
-		}
 		if critical {
 			p.dirty.Store(true)
 		} else {
@@ -683,7 +670,7 @@ func (p *Pool) countsBreakdownForRealmScoped(realm string, scope Scope) countsBr
 			b.disabled++
 		// 凭证失效（懒判定）：与禁用同为「不参与选号」，但会自愈（重登/"启用"）。
 		// 六桶里单独一桶，账号页才能把「该重登」和「该启用」分开。
-		case e.tokenInvalid:
+		case e.a.TokenInvalidValue():
 			b.tokenInvalid++
 		case !e.healthy(now):
 			b.cooling++
@@ -785,6 +772,13 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 	// reason 过期清理：非 disabled 账号若 until 已过期/零值，reason 清空（与落盘
 	// 清理 cooledReasonLocked 同口径）。disabled 账号的 reason 是禁用原因，保留。
 	_, reason := cooledReasonLocked(e, now)
+	// 凭证失效标记在**凭证**上（auth 文件 token_invalid 键），状态快照直接读它 ——
+	// 内存与文件单一真相，重启后自动恢复、重扫覆盖文件后自动消失。
+	tokenInvalid, tokenInvalidReason, tokenInvalidAtUnix := e.a.TokenInvalidInfo()
+	var tokenInvalidAt time.Time
+	if tokenInvalidAtUnix > 0 {
+		tokenInvalidAt = time.Unix(tokenInvalidAtUnix, 0)
+	}
 	st := Status{
 		RefreshRisk: e.refreshRiskStatus(now),
 		UID:         uid,
@@ -808,9 +802,9 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		Resting:        e.resting,
 		// 凭证失效（懒判定）：与 disabled 分开透出 —— 前者自愈（重登/"启用"），
 		// 后者是终态；账号页据此显示 ⚠️ 与「凭证失效」徽章并把它从"在线"里摘掉。
-		TokenInvalid:       e.tokenInvalid,
-		TokenInvalidReason: e.tokenInvalidReason,
-		TokenInvalidAt:     e.tokenInvalidAt,
+		TokenInvalid:       tokenInvalid,
+		TokenInvalidReason: tokenInvalidReason,
+		TokenInvalidAt:     tokenInvalidAt,
 		CheckedInToday:     e.lastCheckinDay == checkinDay(time.Now()),
 		LastCheckinDay:     e.lastCheckinDay,
 		LastCheckinStatus:  e.lastCheckinStatus,
