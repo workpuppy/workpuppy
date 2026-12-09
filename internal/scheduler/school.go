@@ -182,7 +182,7 @@ func (s *Scheduler) runScriptTask(ctx context.Context, name, bin string, args []
 	var uids []string
 	if s.cfg.Pool != nil {
 		for _, st := range s.cfg.Pool.List() {
-			if st.Disabled || s.cfg.Pool.RiskPaused(st.UID) {
+			if st.Disabled || st.TokenInvalid || s.cfg.Pool.RiskPaused(st.UID) {
 				continue
 			}
 			a := s.cfg.Pool.AuthByUID(st.UID)

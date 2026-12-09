@@ -67,8 +67,18 @@ func Refresh(ctx context.Context, p *pool.Pool, up *upstream.Client) (Result, er
 		if ctx.Err() != nil {
 			break
 		}
-		if st.Disabled || p.RiskPaused(st.UID) {
-			res.Rows = append(res.Rows, Row{UID: st.UID, Nickname: st.Nickname, Status: "skipped", Detail: "disabled"})
+		if st.Disabled || st.TokenInvalid || p.RiskPaused(st.UID) {
+			// detail 区分三种「不查」：禁用（终态）/ 凭证失效（重登即自愈）/ 刷新风控暂停。
+			// 「刷新余额」回执直接展示 detail，只写 disabled 会让人以为账号被人为禁用了。
+			detail := "disabled"
+			if !st.Disabled {
+				if st.TokenInvalid {
+					detail = "token_invalid"
+				} else {
+					detail = "refresh paused"
+				}
+			}
+			res.Rows = append(res.Rows, Row{UID: st.UID, Nickname: st.Nickname, Status: "skipped", Detail: detail})
 			res.Skipped++
 			continue
 		}

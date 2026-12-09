@@ -103,12 +103,19 @@ func (h *Handler) adminAccounts(w http.ResponseWriter, r *http.Request) {
 		// InPool 必须**由「是否真的进了池」决定**，不能只看两个状态位：
 		// 只在文件里、没进池的账号（例如缺 refreshToken）位都是 false，
 		// 按位推断会把它显示成「在线」，而它其实一次请求都接不到。
-		row.InPool = st != nil && !row.Disabled && !row.Cooling
+		row.InPool = st != nil && !row.Disabled && !row.Cooling && !row.TokenInvalid
 		// Checkinable：签到只看凭证是否可用（冷却中的号照常签到，这是既有语义）。
 		row.Checkinable = row.HasCredential && row.CanRefresh && !row.Disabled
 		if !row.HasCredential {
 			row.TokenWarning = true
 			row.TokenWarningReason = "账号缺少 accessToken，需要重新扫码或接码"
+		} else if row.TokenInvalid {
+			// 内存标记（懒判定）：任一次上游 401/12153 即置位，账号已退出选号。
+			// 解除方式：重新扫码/接码覆盖 auth 文件（accessToken 变了）、任一次成功
+			// 调用、或点「启用」。这里把原因原样带出来（含上游原文摘要）。
+			row.TokenWarning = true
+			row.TokenWarningReason = "凭证被上游拒绝，已移出选号：" + row.TokenInvalidReason +
+				"（重新扫码/接码或点「启用」后自动恢复）"
 		} else if row.ExpiresAt > 0 && row.RemainingSec <= 0 {
 			row.TokenWarning = true
 			row.TokenWarningReason = "accessToken 可能已过期，需要重新扫码或接码"
@@ -177,12 +184,14 @@ func (h *Handler) adminAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].UID < out[j].UID })
 
-	total, healthy, cooling, disabled, inFlightFull := h.cfg.Pool.CountsDetailed()
+	total, healthy, cooling, disabled, tokenInvalid, inFlightFull := h.cfg.Pool.CountsWithTokenInvalid()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"accounts": out,
 		"total":    total,
 		"counts": map[string]int{
-			"healthy": healthy, "cooling": cooling, "disabled": disabled, "in_flight_full": inFlightFull,
+			"healthy": healthy, "cooling": cooling, "disabled": disabled,
+			// 凭证失效（懒判定，会自愈）单列：与禁用分开报，运维才知道该重登还是该启用。
+			"token_invalid": tokenInvalid, "in_flight_full": inFlightFull,
 		},
 		"auth_dir": h.cfg.AuthDir,
 	})

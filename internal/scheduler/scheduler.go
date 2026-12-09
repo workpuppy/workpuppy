@@ -588,8 +588,19 @@ func (s *Scheduler) checkinAllScoped(ctx context.Context, only map[string]bool) 
 		if only != nil && !only[st.UID] {
 			continue
 		}
-		if st.Disabled || s.cfg.Pool.RiskPaused(st.UID) {
-			out = append(out, CheckinOutcome{UID: st.UID, Nickname: st.Nickname, Status: CheckinSkipped, Detail: "disabled"})
+		if st.Disabled || st.TokenInvalid || s.cfg.Pool.RiskPaused(st.UID) {
+			// detail 区分三种「不跑」：禁用（终态）/ 凭证失效（重登即自愈）/ 刷新风控暂停。
+			// 「一键签到」回执直接展示 detail —— 只写 "disabled" 会让「为什么这个号没签」
+			// 又变成要翻日志的悬案。
+			reason := "disabled"
+			if !st.Disabled {
+				if st.TokenInvalid {
+					reason = "token_invalid"
+				} else {
+					reason = "refresh paused"
+				}
+			}
+			out = append(out, CheckinOutcome{UID: st.UID, Nickname: st.Nickname, Status: CheckinSkipped, Detail: reason})
 			skipN++
 			continue
 		}
@@ -771,7 +782,7 @@ func (s *Scheduler) runActivity(ctx context.Context) {
 	// 先筛出真正要跑的账号（禁用/风险暂停/无 accessToken 的跳过），再规划节奏。
 	targets := make([]*auth.Auth, 0, 8)
 	for _, st := range s.cfg.Pool.List() {
-		if st.Disabled || s.cfg.Pool.RiskPaused(st.UID) {
+		if st.Disabled || st.TokenInvalid || s.cfg.Pool.RiskPaused(st.UID) {
 			continue
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
@@ -1065,7 +1076,7 @@ func (s *Scheduler) runKeepalive(ctx context.Context) {
 	// 定时触发摊在窗口内（spread.go），手动/关闭时退回固定间隔。
 	targets := make([]*auth.Auth, 0, 8)
 	for _, st := range s.cfg.Pool.List() {
-		if st.Disabled || s.cfg.Pool.RiskPaused(st.UID) {
+		if st.Disabled || st.TokenInvalid || s.cfg.Pool.RiskPaused(st.UID) {
 			skipped++
 			continue
 		}

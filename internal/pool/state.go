@@ -71,6 +71,78 @@ func (p *Pool) ClearSessionDead(uid string) {
 	}
 }
 
+// MarkTokenInvalid 懒判定「这份凭证已经不可用」：上游任一次调用返回 401
+// （auth_rejected，含 APISIX 拦截页）或 12153（session dead）即置位，账号**立即**
+// 退出选号与全部自动任务（签到/旅行/上报/保活/开学季），账号页显示 ⚠️ 与
+// 「凭证失效」徽章。
+//
+// 为什么不再等连续 N 次：401/12153 是凭证级终态（不是限流/抖动），让死号继续被
+// 选中只会继续白打上游、继续推高风控分。连续计数（sessionDeadFails）保留作观测与
+// 兜底（钩子没接线的嵌入场景仍走老路径）。
+//
+// 只写内存：重启会重新试一次（懒）；解除条件见 ClearTokenInvalid。返回 (found, changed)。
+func (p *Pool) MarkTokenInvalid(uid, reason string) (found, changed bool) {
+	if uid == "" {
+		return false, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false, false
+	}
+	if e.tokenInvalid {
+		return true, false // 幂等：重复失败不再刷时间戳/日志
+	}
+	e.tokenInvalid = true
+	e.tokenInvalidReason = reason
+	e.tokenInvalidAt = time.Now()
+	log.Printf("WARN: [pool] %s 凭证被上游拒绝（%s）→ 立即移出选号与自动任务；重新扫码/接码覆盖 auth 文件后自动恢复",
+		logfmt.Label(uid, e.a.Nickname), reason)
+	return true, true
+}
+
+// ClearTokenInvalid 解除「凭证失效」内存标记，返回是否确实有变更。
+//
+// 三个解除点（缺一不可）：
+//   - auth 目录热加载发现**新 accessToken**（重新扫码/接码覆盖了文件）→ upsertLocked；
+//   - 任意一次上游调用成功（NoteSuccess，最强证据：账号还活着）；
+//   - 运维点「启用」（ClearDisabled，手动兜底，例如就地改好了文件但 token 没变）。
+func (p *Pool) ClearTokenInvalid(uid string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	e, ok := p.byUID[uid]
+	if !ok || !e.tokenInvalid {
+		return false
+	}
+	p.clearTokenInvalidLocked(e)
+	return true
+}
+
+// clearTokenInvalidLocked 清标记本体（调用方必须已持 p.mu）。顺带把连续 12153 计数
+// 归零：新凭证/成功调用/手工启用都意味着「旧凭证的失败史」不再适用，否则新 token
+// 再吃 2 次 401 就会直接触发自动禁用，等于把自愈机制又绕回死路。
+func (p *Pool) clearTokenInvalidLocked(e *entry) {
+	e.tokenInvalid = false
+	e.tokenInvalidReason = ""
+	e.tokenInvalidAt = time.Time{}
+	if e.sessionDeadFails != 0 {
+		e.sessionDeadFails = 0
+		p.dirty.Store(true)
+	}
+}
+
+// TokenInvalidState 读「凭证失效」内存标记（管理面/测试用）。
+func (p *Pool) TokenInvalidState(uid string) (invalid bool, reason string, at time.Time, ok bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	e, ok := p.byUID[uid]
+	if !ok {
+		return false, "", time.Time{}, false
+	}
+	return e.tokenInvalid, e.tokenInvalidReason, e.tokenInvalidAt, true
+}
+
 // ClearDisabled 解除禁用（**唯一**的解除入口，手动禁用与系统禁用都由此解除），
 // 让账号回到可接流状态；顺带清连续 12153 计数与禁用原因/来源。
 //
@@ -88,6 +160,12 @@ func (p *Pool) ClearDisabled(uid string) (found, changed bool, wasDisabled bool,
 	reason = e.reason
 	if e.disabled {
 		p.setDisabledLocked(e, false, "", "")
+		changed = true
+	}
+	// 「启用」同时解除内存的「凭证失效」标记：这是运维的手动兜底入口——就地换好了
+	// auth 文件但 accessToken 恰好没变、或确认上游已恢复时，不该被这个标记继续挡住。
+	if e.tokenInvalid {
+		p.clearTokenInvalidLocked(e)
 		changed = true
 	}
 	return true, changed, wasDisabled, reason
@@ -112,7 +190,12 @@ func (p *Pool) SetDisabled(uid string, disabled bool, reason string) (found, cha
 	if !disabled {
 		wasDisabled := e.disabled
 		p.setDisabledLocked(e, false, "", "")
-		return true, wasDisabled
+		// 与 ClearDisabled 同义：启用一并解除「凭证失效」标记（幂等）。
+		wasInvalid := e.tokenInvalid
+		if wasInvalid {
+			p.clearTokenInvalidLocked(e)
+		}
+		return true, wasDisabled || wasInvalid
 	}
 	if e.disabled && e.disabledSource == DisabledByManual && e.reason == reason {
 		return true, false
@@ -406,6 +489,14 @@ func (p *Pool) NoteSuccess(uid string) {
 		e.sessionDeadFails = 0
 		e.consecutiveFails = 0
 		e.degradeUntil = time.Time{}
+		// 成功调用是「账号还活着」的最强证据：一并解除内存的凭证失效标记
+		// （否则一个被误判的号会一直躺在账号页的「凭证失效」里，只能靠重登或启用解）。
+		if e.tokenInvalid {
+			e.tokenInvalid = false
+			e.tokenInvalidReason = ""
+			e.tokenInvalidAt = time.Time{}
+			log.Printf("INFO: [pool] %s 上游调用成功 → 解除「凭证失效」标记", logfmt.Label(uid, e.a.Nickname))
+		}
 		if critical {
 			p.dirty.Store(true)
 		} else {
@@ -554,10 +645,28 @@ func (p *Pool) CountsDetailedForRealmScoped(realm string, scope Scope) (total, h
 
 // countsDetailedForRealmScoped 是几个 Counts 变体共用的遍历实现；realm=="" 不加
 // 域谓词，scope=nil 不限范围（两者均为现状语义）。
+//
+// 五元组契约保持不变（/status 与 CLI 依赖）：凭证失效并入 disabled 桶 ——
+// 两者对「这个池子还能接多少」是同一件事。要看拆分走 CountsWithTokenInvalid。
 func (p *Pool) countsDetailedForRealmScoped(realm string, scope Scope) (total, healthy, cooling, disabled, inFlightFull int) {
+	b := p.countsBreakdownForRealmScoped(realm, scope)
+	return b.total, b.healthy, b.cooling, b.disabled + b.tokenInvalid, b.inFlightFull
+}
+
+// CountsWithTokenInvalid 六桶计数（管理面账号页专用）：把「凭证失效」从 disabled
+// 里拆出来，运维才知道该重登（失效）还是该点启用（禁用）。
+func (p *Pool) CountsWithTokenInvalid() (total, healthy, cooling, disabled, tokenInvalid, inFlightFull int) {
+	b := p.countsBreakdownForRealmScoped("", nil)
+	return b.total, b.healthy, b.cooling, b.disabled, b.tokenInvalid, b.inFlightFull
+}
+
+// countsBreakdownForRealmScoped 是六桶计数的唯一遍历实现（realm=="" 不限域，
+// scope=nil 不限范围）；调用方必须不持锁。
+func (p *Pool) countsBreakdownForRealmScoped(realm string, scope Scope) countsBreakdown {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	now := time.Now()
+	b := countsBreakdown{}
 	for uid, e := range p.byUID {
 		if realm != "" && e.a.Realm() != realm {
 			continue
@@ -565,23 +674,32 @@ func (p *Pool) countsDetailedForRealmScoped(realm string, scope Scope) (total, h
 		if !scopeAllows(scope, uid) {
 			continue
 		}
-		total++
+		b.total++
 		switch {
 		// 禁用（手动/系统同一状态位）单独计数：对「多少号不参与选号」这个运维问题
 		// 它与冷却等价，分开会让 total/healthy/cooling/disabled 不闭合。
 		// 具体是哪种来源看 /status 账号级的 disabled_source。
 		case e.disabled:
-			disabled++
+			b.disabled++
+		// 凭证失效（懒判定）：与禁用同为「不参与选号」，但会自愈（重登/"启用"）。
+		// 六桶里单独一桶，账号页才能把「该重登」和「该启用」分开。
+		case e.tokenInvalid:
+			b.tokenInvalid++
 		case !e.healthy(now):
-			cooling++
+			b.cooling++
 		default:
-			healthy++
+			b.healthy++
 			if p.inFlightFull(e) {
-				inFlightFull++
+				b.inFlightFull++
 			}
 		}
 	}
-	return total, healthy, cooling, disabled, inFlightFull
+	return b
+}
+
+// countsBreakdown 六桶计数（内部分桶结果）。五元组口径见 countsDetailedForRealmScoped。
+type countsBreakdown struct {
+	total, healthy, cooling, disabled, tokenInvalid, inFlightFull int
 }
 
 // ServableNow 报告池当前是否可服务：存在至少一个（对任意模型）healthy 且未占满在途名额的账号。
@@ -683,21 +801,26 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		Credits:    e.credits,
 		// Cooling 口径含连败降权（degradeUntil）：降权期账号不可选，运维在 /status
 		// 应看到它处于非健康态（CoolRemaining 取三截止最远者，与 healthy 或门同口径）。
-		Cooling:           now.Before(e.until) || now.Before(e.breakerUntil) || now.Before(e.degradeUntil) || e.refreshRiskActive(now),
-		Reason:            reason,
-		Disabled:          e.disabled,
-		DisabledSource:    string(e.disabledSource),
-		Resting:           e.resting,
-		CheckedInToday:    e.lastCheckinDay == checkinDay(time.Now()),
-		LastCheckinDay:    e.lastCheckinDay,
-		LastCheckinStatus: e.lastCheckinStatus,
-		LastCheckinAt:     e.lastCheckinAt,
-		Cat:               cloneCat(e.cat),
-		SuccessCount:      e.successCount,
-		ErrTotal:          e.errTotal,
-		LastSuccessTime:   e.lastSuccess,
-		LastErrTime:       e.lastErr,
-		ConsecutiveFails:  e.consecutiveFails,
+		Cooling:        now.Before(e.until) || now.Before(e.breakerUntil) || now.Before(e.degradeUntil) || e.refreshRiskActive(now),
+		Reason:         reason,
+		Disabled:       e.disabled,
+		DisabledSource: string(e.disabledSource),
+		Resting:        e.resting,
+		// 凭证失效（懒判定）：与 disabled 分开透出 —— 前者自愈（重登/"启用"），
+		// 后者是终态；账号页据此显示 ⚠️ 与「凭证失效」徽章并把它从"在线"里摘掉。
+		TokenInvalid:       e.tokenInvalid,
+		TokenInvalidReason: e.tokenInvalidReason,
+		TokenInvalidAt:     e.tokenInvalidAt,
+		CheckedInToday:     e.lastCheckinDay == checkinDay(time.Now()),
+		LastCheckinDay:     e.lastCheckinDay,
+		LastCheckinStatus:  e.lastCheckinStatus,
+		LastCheckinAt:      e.lastCheckinAt,
+		Cat:                cloneCat(e.cat),
+		SuccessCount:       e.successCount,
+		ErrTotal:           e.errTotal,
+		LastSuccessTime:    e.lastSuccess,
+		LastErrTime:        e.lastErr,
+		ConsecutiveFails:   e.consecutiveFails,
 		// 凭证被拒的连续计数与阈值：与「禁用」是两个阶段（前置 N/3 的可见进度），
 		// 运维据此判断"再撞一次就死"还是"已经撞过但被成功刷新清零了"。
 		AuthFails:         e.sessionDeadFails,

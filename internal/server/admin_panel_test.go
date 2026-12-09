@@ -400,7 +400,9 @@ func TestAdminPlaygroundForcedAccount401ReportsAuthFails(t *testing.T) {
 	p.Add(target)
 
 	up := upstream.New()
+	var calls int
 	up.ChatHTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
 		// 真实形态：APISIX 的 HTML 401 页（没有 12153 业务码）。
 		return &http.Response{
 			StatusCode: http.StatusUnauthorized,
@@ -411,6 +413,8 @@ func TestAdminPlaygroundForcedAccount401ReportsAuthFails(t *testing.T) {
 					"<hr><center>openresty</center></body></html>")),
 		}, nil
 	})}
+	// 生产接线在 cmd/server，这里显式接上：验证「一次 401 即判失效」的完整链路。
+	WireAuthFailureHook(p, up)
 
 	h := NewHandler(Config{Pool: p, Upstream: up, AccessKeys: testAccessKeys(testAPIKey), AdminAuth: adminauth.MustNew(testAdminPW), AdminEnabled: true})
 
@@ -439,6 +443,79 @@ func TestAdminPlaygroundForcedAccount401ReportsAuthFails(t *testing.T) {
 	}
 	if st.Disabled {
 		t.Fatal("单次 401 不应禁用（连续 3 次才判死）")
+	}
+	// 懒判定：一次 401 就该标成「凭证失效」并移出选号（不等 3 次）。
+	if !st.TokenInvalid {
+		t.Fatal("上游 401 后应立即标记 token_invalid（懒判定），否则账号还会继续被选中")
+	}
+
+	// 再打同一号：已经失效，直接 503 说清原因，且**不再**打上游。
+	w2 := adminReq(h, http.MethodPost, "/admin/playground/chat?uid=123", strings.NewReader(payload))
+	if w2.Code != http.StatusServiceUnavailable {
+		t.Fatalf("第二次应 503（凭证已失效），实际 %d body=%s", w2.Code, w2.Body.String())
+	}
+	if body2 := w2.Body.String(); !strings.Contains(body2, "forced_account_unavailable") ||
+		!strings.Contains(body2, "凭证已被上游拒绝") {
+		t.Fatalf("应说明是该号凭证失效（而不是池里没号）：%s", body2)
+	}
+	if calls != 1 {
+		t.Fatalf("凭证失效后不应再打上游，实际累计 %d 次", calls)
+	}
+}
+
+// 凭证失效（懒判定）在账号页的呈现：已被上游拒绝的账号必须**立刻**从"在线/入池"
+// 里摘出来（InPool=false）、带 ⚠️，且 counts 里与禁用分开单列（解除动作不同：
+// 重登 vs 点启用）。
+func TestAdminAccountsShowsTokenInvalid(t *testing.T) {
+	p := pool.New("")
+	t.Cleanup(p.Close)
+	p.Add(auth.NewFromLogin("777", "", "被拒号", "at", "rt", "copilot.tencent.com", "cn", 4102444800))
+	p.MarkTokenInvalid("777", "上游拒绝凭证（auth_rejected）：401 Authorization Required")
+
+	h := NewHandler(Config{Pool: p, Upstream: upstream.New(), AccessKeys: testAccessKeys(testAPIKey), AdminAuth: adminauth.MustNew(testAdminPW), AdminEnabled: true})
+
+	w := adminReq(h, http.MethodGet, "/admin/accounts", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Accounts []struct {
+			UID                string `json:"uid"`
+			InPool             bool   `json:"in_pool"`
+			TokenInvalid       bool   `json:"token_invalid"`
+			TokenInvalidReason string `json:"token_invalid_reason"`
+			TokenWarning       bool   `json:"token_warning"`
+			TokenWarningReason string `json:"token_warning_reason"`
+		} `json:"accounts"`
+		Counts map[string]int `json:"counts"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	var found bool
+	for _, a := range resp.Accounts {
+		if a.UID != "777" {
+			continue
+		}
+		found = true
+		if a.InPool {
+			t.Fatal("凭证失效账号不应显示为「入池/在线」")
+		}
+		if !a.TokenInvalid || a.TokenInvalidReason == "" {
+			t.Fatalf("应透出 token_invalid 与原因：%+v", a)
+		}
+		if !a.TokenWarning || !strings.Contains(a.TokenWarningReason, "凭证被上游拒绝") {
+			t.Fatalf("昵称前应有 ⚠️ 且说明凭证被上游拒绝，实际 %+v", a)
+		}
+	}
+	if !found {
+		t.Fatalf("账号 777 未出现在清单里：%s", w.Body.String())
+	}
+	if resp.Counts["token_invalid"] != 1 {
+		t.Fatalf("counts.token_invalid = %d want 1（失效与禁用分开计数）", resp.Counts["token_invalid"])
+	}
+	if resp.Counts["disabled"] != 0 {
+		t.Fatalf("counts.disabled = %d want 0（凭证失效不应混进禁用）", resp.Counts["disabled"])
 	}
 }
 

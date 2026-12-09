@@ -795,11 +795,22 @@ async function openCreditChart(uid) {
 }
 
 function statusBadge(a) {
-  // 顺序与「能否接单」的判断一致：先看禁用，再看系统状态，最后看是否入池。
+  // 顺序与「能否接单」的判断一致：先看禁用，再看凭证失效，再看系统状态，最后看是否入池。
   if (a.disabled) {
     return a.disabled_source === 'manual'
       ? el('span', { class: 'badge text-bg-secondary status-badge', text: '手动禁用', title: a.disabled_reason || '' })
       : el('span', { class: 'badge text-bg-danger status-badge', text: '系统禁用', title: a.disabled_reason || '' });
+  }
+  // 凭证失效（内存懒判定）：上游任一次 401/12153 即置位，已移出选号；
+  // 重新扫码覆盖 auth 文件 / 任意成功调用 / 点「启用」都会自动解除。
+  if (a.token_invalid) {
+    return el('span', {
+      class: 'badge text-bg-danger status-badge',
+      text: '凭证失效',
+      title: (a.token_invalid_reason || '上游已拒绝该凭证') +
+        (a.token_invalid_at ? ' · ' + fmtAgo(a.token_invalid_at) : '') +
+        '（已移出选号；重新扫码/接码或点「启用」后自动恢复）',
+    });
   }
   if (a.cooling) return el('span', { class: 'badge text-bg-warning status-badge', text: '冷却 ' + fmtDuration(a.cool_remaining_sec) });
   if (a.resting) return el('span', { class: 'badge text-bg-info status-badge', text: '休养中' });
@@ -816,6 +827,9 @@ function statusBadge(a) {
 function credentialFailBadge(a) {
   const fails = Number(a.auth_fails || 0);
   if (fails <= 0) return null;
+  // 已经判成「凭证失效」时不再显示进度：状态列已有红徽章，两个一起挂只会互相矛盾
+  // （一个说"已移出"，一个说"1/3 还没到"）。
+  if (a.token_invalid) return null;
   const th = Number(a.auth_fail_threshold || 0);
   return el('span', {
     class: 'badge text-bg-danger-subtle status-badge',
@@ -914,9 +928,12 @@ async function loadAccounts() {
     const data = await api('/admin/accounts');
     state.accounts = data.accounts || [];
     const counts = data.counts || {};
+    // 「凭证失效」单列（有才显示）：它和「禁用」是两个解除动作——重登 vs 点启用。
+    const invalid = Number(counts.token_invalid || 0);
     $('#accountsHint').textContent =
       '共 ' + state.accounts.length + ' 个 · 健康 ' + (counts.healthy || 0) +
       ' · 冷却 ' + (counts.cooling || 0) + ' · 禁用 ' + (counts.disabled || 0) +
+      (invalid > 0 ? ' · 凭证失效 ' + invalid : '') +
       ' · 目录 ' + (data.auth_dir || '–');
 
     if (state.accounts.length === 0) {

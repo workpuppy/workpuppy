@@ -883,6 +883,29 @@ func TestCheckinPathSkipsDisabled(t *testing.T) {
 	}
 }
 
+// TestCheckinPathSkipsTokenInvalid 凭证失效（内存懒判定）的号不参与自动任务：
+// 已经确定被上游 401/12153 拒绝的号，再签到/保活只是多打一次必败的上游（还推高风控分）。
+// 回执 detail 必须能区分「禁用」与「凭证失效」——两者的解除动作不同（启用 vs 重登）。
+func TestCheckinPathSkipsTokenInvalid(t *testing.T) {
+	stub := &checkinStub{checkinBody: `{"code":0,"msg":"ok","data":{}}`, resourceRemain: 500}
+	s, p := newCheckinS(t, stub)
+	p.MarkTokenInvalid("u1", "上游拒绝凭证（auth_rejected）")
+
+	out, err := s.CheckinAll()
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	if len(out) != 1 || out[0].Status != CheckinSkipped || out[0].Detail != "token_invalid" {
+		t.Fatalf("凭证失效号应跳过签到且 detail=token_invalid, out=%+v", out)
+	}
+	if st, _ := p.Status("u1"); st.Disabled || st.Credits != 0 {
+		t.Fatalf("凭证失效号状态不应被签到改动（也不该变成禁用）: %+v", st)
+	}
+	if stub.refreshCalls.Load() != 0 {
+		t.Errorf("跳过时不应触发任何上游调用（含预刷新），calls=%d", stub.refreshCalls.Load())
+	}
+}
+
 // TestCheckinPathIncludesResting 休养号仍参与签到（休养只摘下游流量，
 // 养号动作照跑）。本锚防未来有人把休养的判据改成与禁用同款时，
 // 无声破坏休养号「积攒 token」的设计意图。

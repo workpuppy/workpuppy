@@ -3,6 +3,7 @@
 package pool
 
 import (
+	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"wp/internal/auth"
+	"wp/internal/logfmt"
 )
 
 type Pool struct {
@@ -442,10 +444,50 @@ func (p *Pool) SyncToDir(auths []*auth.Auth) {
 	p.fireAccountsSynced()
 }
 
+// reasonIsCredential 判定一条系统禁用原因是否属于「凭证被上游拒绝」。
+//
+// 用途：新凭证到达时只自动解除这一类禁用（12153 session dead / 401 auth rejected）。
+// WAF 403、11140 账号封禁、渠道校验这些即使重登也救不回来，自动解除只会让死号
+// 反复被选中——那些仍需人工判断。
+func reasonIsCredential(reason string) bool {
+	r := strings.ToLower(reason)
+	for _, marker := range []string{"12153", "session dead", "auth rejected", "401"} {
+		if strings.Contains(r, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // upsertLocked 更新或插入单个账号；已存在则只换凭证、保留 credits/cooling 状态。
 // 调用方必须已持有 p.mu；Add 与 SyncToDir 共用此 upsert 逻辑。
 func (p *Pool) upsertLocked(a *auth.Auth) {
 	if e, ok := p.byUID[a.UID]; ok {
+		// 新凭证到达 = 重新扫码/接码覆盖了 auth 文件 → 解除「凭证失效」内存标记
+		// （用户明确要的"重登即恢复"）。判据只看 accessToken 是否**真的变了**：
+		// watcher 在目录任何变化时都会整份重解析，若按"文件被读过/被 touch"就放行，
+		// 一个只是被 touch 的死号会被反复放回池里打上游。
+		//
+		// 用 AccessTokenValue() 取值：e.a 的 token 字段由 refresh 在 a.mu 内改写，
+		// 直读字段会构成数据竞争（本函数只持 p.mu，不持 a.mu）。
+		if e.tokenInvalid {
+			oldTok := e.a.AccessTokenValue()
+			if newTok := a.AccessTokenValue(); newTok != "" && newTok != oldTok {
+				p.clearTokenInvalidLocked(e)
+				log.Printf("INFO: [pool] %s 收到新凭证（auth 文件已更新）→ 解除「凭证失效」标记，重新入池",
+					logfmt.Label(a.UID, a.Nickname))
+				// 凭证类系统禁用也要一并解除：chat 撞 12153 会走 Disable（终态），
+				// 若不在这里自动解，用户"重新扫码"后账号依旧停在「系统禁用」，还得再点
+				// 一次「启用」——本轮诉求正是"重登即恢复"。只认 credential 类 reason，
+				// 手工禁用与 WAF/11140 封禁不受影响（那些重登也救不回来）。
+				if e.disabled && e.disabledSource == DisabledBySystem && reasonIsCredential(e.reason) {
+					wasReason := e.reason
+					p.setDisabledLocked(e, false, "", "")
+					log.Printf("INFO: [pool] %s 新凭证到达 → 同时解除凭证类系统禁用（原：%s）",
+						logfmt.Label(a.UID, a.Nickname), wasReason)
+				}
+			}
+		}
 		e.a = a // 保留 credits/cooling 状态
 		return
 	}

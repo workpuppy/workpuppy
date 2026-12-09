@@ -143,7 +143,7 @@ func (s *Scheduler) pendingCheckin(now time.Time, only map[string]bool) (pending
 		if only != nil && !only[st.UID] {
 			continue
 		}
-		if st.Disabled || s.cfg.Pool.RiskPaused(st.UID) {
+		if st.Disabled || st.TokenInvalid || s.cfg.Pool.RiskPaused(st.UID) {
 			continue
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
@@ -171,7 +171,7 @@ func (s *Scheduler) travelCatchUpTargets(now time.Time, only map[string]bool) []
 		if only != nil && !only[st.UID] {
 			continue
 		}
-		if st.Disabled || s.cfg.Pool.RiskPaused(st.UID) {
+		if st.Disabled || st.TokenInvalid || s.cfg.Pool.RiskPaused(st.UID) {
 			continue
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)

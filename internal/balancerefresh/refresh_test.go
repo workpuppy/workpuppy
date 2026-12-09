@@ -57,6 +57,29 @@ func TestRefreshUpdatesCredits(t *testing.T) {
 	}
 }
 
+// 凭证失效（内存懒判定）的号跳过：已经确定被上游 401/12153 拒绝，再拉一次余额
+// 只是多打一次必败的上游。回执 detail 要能区分「禁用」与「凭证失效」。
+func TestRefreshSkipsTokenInvalid(t *testing.T) {
+	p := pool.New("")
+	t.Cleanup(p.Close)
+	p.Add(&auth.Auth{UID: "u1", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
+	p.MarkTokenInvalid("u1", "上游拒绝凭证（auth_rejected）")
+
+	res, err := Refresh(context.Background(), p, stubBilling(t, 100))
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if res.Skipped != 1 || res.OK != 0 || res.Fail != 0 {
+		t.Fatalf("凭证失效号应跳过：%+v", res)
+	}
+	if len(res.Rows) != 1 || res.Rows[0].Detail != "token_invalid" {
+		t.Fatalf("detail 应区分凭证失效，实际 %+v", res.Rows)
+	}
+	if st, _ := p.Status("u1"); st.Credits != 0 || st.Disabled {
+		t.Fatalf("跳过时不应改动状态：%+v", st)
+	}
+}
+
 // 空池也能安全返回（后台定时任务首次 tick 时常见）。
 func TestRefreshEmptyPool(t *testing.T) {
 	p := pool.New("")

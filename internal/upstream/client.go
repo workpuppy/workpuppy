@@ -729,7 +729,16 @@ type Client struct {
 	RefreshPaused      func(uid string) bool
 	OnRefreshRateLimit func(uid string, retryAfter time.Duration)
 	OnRefreshSuccess   func(uid string)
-	HTTP               *http.Client
+	// OnAuthFailure 凭证被上游**明确拒绝**时的回调：Kind 只可能是 ErrSessionDead
+	// （12153）或 ErrAuthRejected（不带 12153 的纯 401，典型是 APISIX 拦截页）。
+	//
+	// 为什么挂在 Client 而不是各调用方：401/12153 会从**任意**域冒出来——chat、
+	// token refresh、billing（余额/签到）、growth（猫猫）…… 一处接线覆盖全部，
+	// 池侧据此立即把该账号标为"凭证失效"并移出选号（懒判定），不必等连续 N 次；
+	// 否则死号会继续被选中、继续白打上游。
+	// 回调在锁外调用，实现里可以做池操作（不要反向调 Client）。
+	OnAuthFailure func(uid string, kind ErrKind, msg string)
+	HTTP          *http.Client
 
 	// ChatHTTP 聊天 SSE 专用 client：无总时长上限（Timeout=0），首字节由
 	// Transport.ResponseHeaderTimeout 约束，流中空闲由 IdleTimeout 约束。
@@ -1061,6 +1070,7 @@ func (c *Client) doJSON(a *auth.Auth, req *http.Request) (json.RawMessage, error
 	}
 	if resp.StatusCode >= 400 {
 		kind := Classify(resp.StatusCode, string(raw))
+		c.noteAuthFailure(a, kind, string(raw))
 		retryAfter := time.Duration(0)
 		if resp.StatusCode == http.StatusTooManyRequests {
 			retryAfter = refreshRetryAfter(resp.Header, raw)
@@ -1076,9 +1086,27 @@ func (c *Client) doJSON(a *auth.Auth, req *http.Request) (json.RawMessage, error
 		if kind == ErrNone {
 			kind = ErrClient
 		}
+		c.noteAuthFailure(a, kind, env.Msg)
 		return nil, &Error{Kind: kind, Status: resp.StatusCode, Msg: fmt.Sprintf("code=%d msg=%s", env.Code, truncate(env.Msg, 160))}
 	}
 	return env.Data, nil
+}
+
+// noteAuthFailure 把「凭证被上游拒绝」上报给池侧（只认 401 两类）。
+//
+// 不把 WAF 403 / 429 / 5xx 算进来：那三类是 IP/限流/上游故障信号，账号凭证可能
+// 完好（WAF 403 实测换 IP 即好），标成 token 失效会误杀整池。
+func (c *Client) noteAuthFailure(a *auth.Auth, kind ErrKind, msg string) {
+	if c.OnAuthFailure == nil || a == nil {
+		return
+	}
+	if kind != ErrAuthRejected && kind != ErrSessionDead {
+		return
+	}
+	if strings.TrimSpace(a.UID) == "" {
+		return
+	}
+	c.OnAuthFailure(a.UID, kind, msg)
 }
 
 // refreshIOTimeout 单次 refresh 网络调用的总时长上限。
@@ -1426,6 +1454,9 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 			// 层的 404 fallback 独立存在，语义不受影响）。
 			// 分类一次、随 Kind 信封返回（含 Retry-After 头解析，P1-2）：
 			// ErrNone 是防御分支（≥400 不应产生 None），返回原文让 handler 兜底。
+			// 凭证被拒（401/12153）在此统一上报池侧：不走重试路径才会到这里，
+			// 所以不会因为换路径重试而重复上报。
+			c.noteAuthFailure(a, kind, string(raw))
 			if kind == ErrNone {
 				return nil, resp.StatusCode, raw, nil
 			}

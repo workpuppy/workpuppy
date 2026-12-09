@@ -1498,6 +1498,14 @@ func (h *Handler) forcedAccountBlocked(uid, bareModel, realm string, scope pool.
 		return "账号 " + label + " 已禁用（" + reason + "）：先点「启用」再验证"
 	case st.Resting:
 		return "账号 " + label + " 处于休养（不接下游流量）：先点「恢复」再验证"
+	case st.TokenInvalid:
+		// 懒判定命中的号：本次/上次请求已被上游拒，池里已移出选号。
+		// 说清"是什么"与"怎么恢复"，否则用户会把 503 当成"池里没号"。
+		msg := "账号 " + label + " 的凭证已被上游拒绝并移出选号"
+		if reason := strings.TrimSpace(st.TokenInvalidReason); reason != "" {
+			msg += "（" + reason + "）"
+		}
+		return msg + "：重新扫码/接码覆盖 auth 文件或点「启用」后再验证"
 	case st.Cooling:
 		reason := strings.TrimSpace(st.Reason)
 		if reason == "" {

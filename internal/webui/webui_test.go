@@ -766,6 +766,11 @@ func TestAccountsCredentialFailBadgeWiring(t *testing.T) {
 	for _, want := range []string{
 		"function credentialFailBadge(", "credentialFailBadge(a)",
 		"凭证被拒 ", "auth_fails", "auth_fail_threshold",
+		// 凭证失效（懒判定）的徽章与说明：上游一次 401/12153 就该出「凭证失效」，
+		// 并且与「凭证被拒 N/阈值」互斥（已判失效时不再显示进度，避免自相矛盾）。
+		"a.token_invalid", "凭证失效", "token_invalid_reason",
+		// 明细行「共 N 个 · …」里单列失效数（与禁用分开：重登 vs 启用）。
+		"凭证失效 ' + invalid",
 		// 徽章必须排在「已签/未签」之前，否则状态列前三格顺序会被打乱。
 		"statusBadge(a),", "credentialFailBadge(a),",
 	} {

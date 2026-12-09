@@ -80,7 +80,7 @@ func (s *Scheduler) runTravel(ctx context.Context) {
 func (s *Scheduler) travelTargets() []*auth.Auth {
 	targets := make([]*auth.Auth, 0, 8)
 	for _, st := range s.cfg.Pool.List() {
-		if st.Disabled || s.cfg.Pool.RiskPaused(st.UID) {
+		if st.Disabled || st.TokenInvalid || s.cfg.Pool.RiskPaused(st.UID) {
 			continue
 		}
 		a := s.cfg.Pool.AuthByUID(st.UID)
