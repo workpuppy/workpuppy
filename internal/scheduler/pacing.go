@@ -4,7 +4,7 @@
 // config.default.json（内嵌），由 cmd/server 在启动时用用户配置覆盖：
 //
 //	scheduler.Configure(scheduler.Options{
-//	    CheckinAccountDelay: cfg.Schedule.CheckinAccountDelayDur, …
+//	    ManualAccountDelay: cfg.Schedule.ManualAccountDelayDur, …
 //	})
 //
 // 为什么用包级变量而不是把值塞进 Scheduler 结构：这些节奏是**进程级**部署参数
@@ -21,13 +21,11 @@ import (
 
 // Options 遍历节奏（全部时长；0 = 关闭/不等，负值视为未设置）。
 type Options struct {
-	CheckinAccountDelay  time.Duration   // 签到相邻账号最小间隔
-	TravelAccountDelay   time.Duration   // 旅行相邻账号间隔
-	ActivityAccountDelay time.Duration   // 活跃上报相邻账号间隔
-	CheckinRefreshSkew   time.Duration   // 签到前多久判定 token 将过期
-	CheckinRetryDelays   []time.Duration // 签到瞬时失败的退避序列（空 = 不重试）
-	WakeupGrace          time.Duration   // 迟到唤醒补跑前的网络宽限
-	CatchupWindow        time.Duration   // 补跑窗口（超过则放弃老槽位）
+	ManualAccountDelay time.Duration   // 手动触发时相邻账号的间隔
+	CheckinRefreshSkew time.Duration   // 签到前多久判定 token 将过期
+	CheckinRetryDelays []time.Duration // 签到瞬时失败的退避序列（空 = 不重试）
+	WakeupGrace        time.Duration   // 迟到唤醒补跑前的网络宽限
+	CatchupWindow      time.Duration   // 补跑窗口（超过则放弃老槽位）
 }
 
 // Configure 用生效配置覆盖包级节奏（由 cmd/server 在启动时调用一次）。
@@ -35,14 +33,8 @@ type Options struct {
 // 语义：**逐字段覆盖**，包括 0（0 = 关闭该节奏，是合法配置）；负值忽略（保守：
 // 写错一个负时长不该让账号间隔变成"负等待"）。切片为空时覆盖为"不重试"。
 func Configure(o Options) {
-	if o.CheckinAccountDelay >= 0 {
-		checkinAccountDelay = o.CheckinAccountDelay
-	}
-	if o.TravelAccountDelay >= 0 {
-		travelAccountDelay = o.TravelAccountDelay
-	}
-	if o.ActivityAccountDelay >= 0 {
-		activityAccountDelay = o.ActivityAccountDelay
+	if o.ManualAccountDelay >= 0 {
+		manualAccountDelay = o.ManualAccountDelay
 	}
 	if o.CheckinRefreshSkew > 0 {
 		checkinRefreshSkew = o.CheckinRefreshSkew
@@ -57,6 +49,12 @@ func Configure(o Options) {
 		checkinRetryDelays = o.CheckinRetryDelays
 	}
 }
+
+// manualAccountDelay 手动触发时相邻账号的间隔（默认 60s，来自 config.default.json）。
+//
+// 只作用于**手动**链路（后台「一键签到」/「一键猫猫旅行」/ `wp activity` / 手动保活）；
+// 定时链路不用它——定时靠 schedule.spread_window 把一批账号均匀摊开（见 spread.go）。
+var manualAccountDelay = schedDefaults().ManualAccountDelayDur
 
 // schedDefaults 返回 config.default.json 里的排程节奏默认值（包级变量的初始值）。
 //

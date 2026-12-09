@@ -1,7 +1,6 @@
 package scheduler
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -11,10 +10,12 @@ import (
 
 type scheduledAccountKey struct{}
 
-// accountGap adds jitter to the original minimum pacing, only on scheduled
-// traversals. Manual calls and a zero range keep their existing behavior.
-func (s *Scheduler) accountGap(ctx context.Context, base time.Duration) time.Duration {
-	if ctx.Value(scheduledAccountKey{}) != true || s.cfg.AccountDelayMaxSeconds <= 0 {
+// manualGap 手动触发时相邻账号的间隔：基线 manual_account_delay（默认 60s），
+// 若配了 account_delay_min/max_seconds（默认 3~15s）再叠加一段随机抖动，
+// 让手动批次也不是一条等距直线。定时链路不走这里（它用 spread_window 分桶摊开）。
+func (s *Scheduler) manualGap() time.Duration {
+	base := manualAccountDelay
+	if s == nil || s.cfg.AccountDelayMaxSeconds <= 0 {
 		return base
 	}
 	lo, hi := s.cfg.AccountDelayMinSeconds, s.cfg.AccountDelayMaxSeconds
@@ -23,14 +24,6 @@ func (s *Scheduler) accountGap(ctx context.Context, base time.Duration) time.Dur
 	}
 	seconds := lo + rand.Intn(hi-lo+1)
 	return base + time.Duration(seconds)*time.Second
-}
-
-func (s *Scheduler) accountScriptArgs(ctx context.Context, args []string) []string {
-	if ctx.Value(scheduledAccountKey{}) != true || s.cfg.AccountDelayMaxSeconds <= 0 {
-		return args
-	}
-	return append(args, "--account-delay-min", fmt.Sprint(s.cfg.AccountDelayMinSeconds),
-		"--account-delay-max", fmt.Sprint(s.cfg.AccountDelayMaxSeconds))
 }
 
 // scheduledSlot 由稳定私钥派生出「这个时点的随机偏移」：同一时点在重启后仍是同一

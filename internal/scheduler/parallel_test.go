@@ -89,10 +89,10 @@ func TestSleepCtxCancelled(t *testing.T) {
 // TestRunActivityCtxCancelsDuringAccountDelay 活跃上报账号间限速（2s）中取消
 // ctx：runActivity 立即退出，第 2 号不再上报。串行 time.Sleep 版本要等满 2s。
 func TestRunActivityCtxCancelsDuringAccountDelay(t *testing.T) {
-	oldDelay, oldGap := activityAccountDelay, activityReportGap
-	activityAccountDelay, activityReportGap = 2*time.Second, 0
+	oldDelay, oldGap := manualAccountDelay, activityReportGap
+	manualAccountDelay, activityReportGap = 2*time.Second, 0
 	t.Cleanup(func() {
-		activityAccountDelay, activityReportGap = oldDelay, oldGap
+		manualAccountDelay, activityReportGap = oldDelay, oldGap
 	})
 
 	stub := &reportStub{}
@@ -139,9 +139,9 @@ func TestRunActivityCtxCancelsDuringAccountDelay(t *testing.T) {
 // TestRunTravelCtxCancelsDuringAccountDelay 旅行账号间限速（2s）中取消 ctx：
 // runTravel 立即退出，第 2 号不再巡检。
 func TestRunTravelCtxCancelsDuringAccountDelay(t *testing.T) {
-	old := travelAccountDelay
-	travelAccountDelay = 2 * time.Second
-	t.Cleanup(func() { travelAccountDelay = old })
+	old := manualAccountDelay
+	manualAccountDelay = 2 * time.Second
+	t.Cleanup(func() { manualAccountDelay = old })
 
 	stub := &travelStub{buddy: "null"}
 	srv := stub.server()

@@ -18,12 +18,12 @@ import (
 // fastActivity 关闭活跃上报账号间限速与账号内上报间隔，避免测试白等。
 func fastActivity(t *testing.T) {
 	t.Helper()
-	oldDelay := activityAccountDelay
+	oldDelay := manualAccountDelay
 	oldGap := activityReportGap
-	activityAccountDelay = 0
+	manualAccountDelay = 0
 	activityReportGap = 0
 	t.Cleanup(func() {
-		activityAccountDelay = oldDelay
+		manualAccountDelay = oldDelay
 		activityReportGap = oldGap
 	})
 }

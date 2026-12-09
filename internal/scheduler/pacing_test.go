@@ -8,12 +8,8 @@ import (
 // 包级节奏的**初始值必须来自 config.default.json**（不是散落的字面量）。
 func TestPacingDefaultsComeFromDefaultConfig(t *testing.T) {
 	d := schedDefaults()
-	if d.CheckinAccountDelayDur != 30*time.Second {
-		t.Errorf("checkin_account_delay=%v want 30s（应来自 config.default.json）", d.CheckinAccountDelayDur)
-	}
-	if d.TravelAccountDelayDur != 30*time.Second || d.ActivityAccountDelayDur != 5*time.Second {
-		t.Errorf("travel/activity account delay=%v/%v want 30s/5s",
-			d.TravelAccountDelayDur, d.ActivityAccountDelayDur)
+	if d.ManualAccountDelayDur != 60*time.Second {
+		t.Errorf("manual_account_delay=%v want 60s（应来自 config.default.json）", d.ManualAccountDelayDur)
 	}
 	if d.CheckinRefreshSkewDur != 10*time.Minute || d.WakeupGraceDur != 5*time.Second {
 		t.Errorf("refresh skew / wakeup grace=%v/%v want 10m/5s",
@@ -29,32 +25,24 @@ func TestPacingDefaultsComeFromDefaultConfig(t *testing.T) {
 
 // Configure 逐字段覆盖（含 0 = 关闭），负值忽略，切片为空覆盖为"不重试"。
 func TestConfigureOverridesPacing(t *testing.T) {
-	oldDelay, oldTravel, oldAct := checkinAccountDelay, travelAccountDelay, activityAccountDelay
+	oldDelay := manualAccountDelay
 	oldSkew, oldGrace, oldCatchUp := checkinRefreshSkew, wakeupGraceDelay, catchupWindow
 	oldRetry := checkinRetryDelays
 	t.Cleanup(func() {
-		checkinAccountDelay, travelAccountDelay, activityAccountDelay = oldDelay, oldTravel, oldAct
+		manualAccountDelay = oldDelay
 		checkinRefreshSkew, wakeupGraceDelay, catchupWindow = oldSkew, oldGrace, oldCatchUp
 		checkinRetryDelays = oldRetry
 	})
 
 	Configure(Options{
-		CheckinAccountDelay:  250 * time.Millisecond,
-		TravelAccountDelay:   0, // 显式关闭
-		ActivityAccountDelay: -1 * time.Second,
-		CheckinRefreshSkew:   3 * time.Minute,
-		CheckinRetryDelays:   []time.Duration{time.Second, 2 * time.Second},
-		WakeupGrace:          0,
-		CatchupWindow:        2 * time.Hour,
+		ManualAccountDelay: 250 * time.Millisecond,
+		CheckinRefreshSkew: 3 * time.Minute,
+		CheckinRetryDelays: []time.Duration{time.Second, 2 * time.Second},
+		WakeupGrace:        0,
+		CatchupWindow:      2 * time.Hour,
 	})
-	if checkinAccountDelay != 250*time.Millisecond {
-		t.Errorf("checkinAccountDelay=%v want 250ms", checkinAccountDelay)
-	}
-	if travelAccountDelay != 0 {
-		t.Errorf("travelAccountDelay=%v want 0（显式关闭）", travelAccountDelay)
-	}
-	if activityAccountDelay != oldAct {
-		t.Errorf("负值应被忽略：activityAccountDelay=%v want %v", activityAccountDelay, oldAct)
+	if manualAccountDelay != 250*time.Millisecond {
+		t.Errorf("manualAccountDelay=%v want 250ms", manualAccountDelay)
 	}
 	if checkinRefreshSkew != 3*time.Minute || wakeupGraceDelay != 0 {
 		t.Errorf("refresh skew / grace=%v/%v want 3m/0", checkinRefreshSkew, wakeupGraceDelay)
@@ -64,5 +52,15 @@ func TestConfigureOverridesPacing(t *testing.T) {
 	}
 	if len(checkinRetryDelays) != 2 || checkinRetryDelays[1] != 2*time.Second {
 		t.Errorf("retry delays=%v want [1s 2s]", checkinRetryDelays)
+	}
+
+	// 负值忽略（保守：写错不该变成"负等待"），0 是合法值。
+	Configure(Options{ManualAccountDelay: -1 * time.Second})
+	if manualAccountDelay != 250*time.Millisecond {
+		t.Errorf("负值应被忽略：manualAccountDelay=%v", manualAccountDelay)
+	}
+	Configure(Options{ManualAccountDelay: 0})
+	if manualAccountDelay != 0 {
+		t.Errorf("0 应生效（关闭手动间隔）：manualAccountDelay=%v", manualAccountDelay)
 	}
 }

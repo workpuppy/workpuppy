@@ -51,16 +51,19 @@ func TestSpreadWindowResolution(t *testing.T) {
 	}
 }
 
-// 核心语义：**每个账号的延迟都是 [0, 窗口) 内的均匀随机位置**——
-// 全部落在区间内、互不相关，而且要能在整个区间里铺开（不是只落在前半段）。
-func TestPacerUniformWithinWindow(t *testing.T) {
-	const window = 10 * time.Minute
+// 核心语义：**分桶随机**——把窗口切成 n 个等宽桶，第 i 个（按偏移升序）必落在第 i 个桶里。
+// 这样既保证整段窗口被均匀覆盖（不扎堆、不长空档），又保留桶内的随机间隔（不是等距直线）。
+func TestPacerStratifiedWithinWindow(t *testing.T) {
+	const window = 12 * time.Minute
 	const n = 12
 	s := New(Config{SpreadWindow: window})
 	ctx := withScheduled(context.Background())
 
-	before := time.Now()
-	p := s.newAccountPacer(ctx, taskCheckin, n, 0)
+	// 固定墙钟：偏移可以精确断言（不依赖调用前后几微秒的抖动）。
+	base := time.Date(2026, 9, 11, 9, 30, 0, 0, cstZone)
+	fixedNow(t, base)
+
+	p := s.newAccountPacer(ctx, taskCheckin, n)
 	if !p.Active() {
 		t.Fatal("定时 + 窗口>0 时应处于摊开模式")
 	}
@@ -71,25 +74,63 @@ func TestPacerUniformWithinWindow(t *testing.T) {
 		t.Fatalf("计划长度 = %d/%d，want %d", len(p.at), len(p.Order()), n)
 	}
 
-	var minOff, maxOff time.Duration
+	step := window / time.Duration(n)
 	for i, at := range p.at {
-		off := at.Sub(before)
-		if off < 0 || off >= window+50*time.Millisecond {
-			t.Fatalf("第 %d 个延迟 %v 越出 [0,%v)", i, off, window)
-		}
+		off := at.Sub(base)
 		if i > 0 && at.Before(p.at[i-1]) {
 			t.Fatalf("执行时刻必须升序（第 %d 个 %v 早于前一个 %v）", i, at, p.at[i-1])
 		}
-		if i == 0 || off < minOff {
-			minOff = off
-		}
-		if off > maxOff {
-			maxOff = off
+		// 分桶性质：第 i 个偏移 ∈ [i*step, (i+1)*step)。
+		if off < time.Duration(i)*step || off >= time.Duration(i+1)*step {
+			t.Fatalf("第 %d 个偏移 %v 不在桶 [%v,%v) 内", i, off, time.Duration(i)*step, time.Duration(i+1)*step)
 		}
 	}
-	// 12 个均匀样本全都落在窗口前 1/4 的概率是 (1/4)^12 ≈ 6e-8，可以放心断言。
-	if maxOff < window/4 {
-		t.Fatalf("最大延迟 %v 仍在前 1/4 窗口内——不像均匀分布（window=%v）", maxOff, window)
+}
+
+// fixedDraw 返回一个**遵守 [0,n) 契约**的确定性随机源：同一个种子值映射到各次抽签。
+// 注入时不能直接返回超界常量——洗牌（Fisher–Yates）同样走这个源，越界会导致下标 panic。
+func fixedDraw(v int64) func(int64) int64 {
+	return func(n int64) int64 {
+		if n <= 1 {
+			return 0
+		}
+		return v % n
+	}
+}
+
+// 桶内随机必须真的用满桶：把随机源钉到 0 与 step-1，偏移应正好落在每个桶的两端。
+func TestPacerBucketsUseInjectedRandom(t *testing.T) {
+	const window = 10 * time.Second
+	const n = 5
+	base := time.Date(2026, 9, 11, 9, 30, 0, 0, cstZone)
+	fixedNow(t, base)
+	step := window / time.Duration(n)
+
+	old := spreadRandInt63n
+	t.Cleanup(func() { spreadRandInt63n = old })
+
+	for _, tc := range []struct {
+		name string
+		draw int64
+		want time.Duration // 第 i 个桶的期望偏移 = i*step + want（洗牌不影响升序后的取值集合）
+	}{
+		{"桶起点", 0, 0},
+		{"桶末端", int64(step) - 1, step - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spreadRandInt63n = fixedDraw(tc.draw)
+			s := New(Config{SpreadWindow: window})
+			p := s.newAccountPacer(withScheduled(context.Background()), taskCheckin, n)
+			if !p.Active() {
+				t.Fatal("应处于摊开模式")
+			}
+			for i, at := range p.at {
+				want := time.Duration(i)*step + tc.want
+				if got := at.Sub(base); got != want {
+					t.Fatalf("第 %d 个偏移 = %v want %v", i, got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -97,7 +138,7 @@ func TestPacerUniformWithinWindow(t *testing.T) {
 func TestPacerOrderIsPermutation(t *testing.T) {
 	const n = 9
 	s := New(Config{SpreadWindow: 10 * time.Minute})
-	p := s.newAccountPacer(withScheduled(context.Background()), taskTravel, n, 0)
+	p := s.newAccountPacer(withScheduled(context.Background()), taskTravel, n)
 
 	seen := make(map[int]bool, n)
 	for _, idx := range p.Order() {
@@ -114,46 +155,70 @@ func TestPacerOrderIsPermutation(t *testing.T) {
 	}
 }
 
-// 关闭摊开 / 手动触发 / 单账号：立即执行（第 0 个不等），顺序保持原样。
-func TestPacerInactiveFallsBackToLegacy(t *testing.T) {
-	s := New(Config{SpreadWindow: 10 * time.Minute})
+// 非摊开模式的两种语义：
+//   - 定时（窗口=0 或单账号）→ 立即执行，账号之间不加人为等待；
+//   - 手动 → 第 0 个立即执行，其余按 manual_account_delay 间隔（含可选抖动）。
+func TestPacerNonActiveSemantics(t *testing.T) {
+	old := manualAccountDelay
+	manualAccountDelay = 40 * time.Millisecond
+	t.Cleanup(func() { manualAccountDelay = old })
 
-	cases := []struct {
-		name      string
-		cfg       Config
-		scheduled bool
-		n         int
-	}{
-		{name: "窗口关闭", cfg: Config{SpreadWindow: 0}, scheduled: true, n: 5},
-		{name: "手动触发", cfg: Config{SpreadWindow: 10 * time.Minute}, scheduled: false, n: 5},
-		{name: "单账号", cfg: Config{SpreadWindow: 10 * time.Minute}, scheduled: true, n: 1},
+	// 定时 + 窗口关闭：立即执行。
+	scheduled := New(Config{SpreadWindow: 0})
+	p := scheduled.newAccountPacer(withScheduled(context.Background()), taskCheckin, 3)
+	if p.Active() {
+		t.Fatal("定时 + 窗口=0 不应进入摊开模式")
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			sc := New(tc.cfg)
-			ctx := context.Background()
-			if tc.scheduled {
-				ctx = withScheduled(ctx)
-			}
-			p := sc.newAccountPacer(ctx, taskCheckin, tc.n, 0)
-			if p.Active() {
-				t.Fatal("不应进入摊开模式")
-			}
-			for i, idx := range p.Order() {
-				if idx != i {
-					t.Fatalf("非摊开模式应保持原顺序：order[%d]=%d", i, idx)
-				}
-			}
-			start := time.Now()
-			if !p.Wait(0) {
-				t.Fatal("第 0 个应立即放行")
-			}
-			if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
-				t.Fatalf("第 0 个不应等待（等了 %v）", elapsed)
-			}
-		})
+	for i, idx := range p.Order() {
+		if idx != i {
+			t.Fatalf("非摊开模式应保持原顺序：order[%d]=%d", i, idx)
+		}
 	}
-	_ = s
+	start := time.Now()
+	if !p.Wait(0) || !p.Wait(1) || !p.Wait(2) {
+		t.Fatal("定时未摊开时应立即放行全部账号")
+	}
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("定时未摊开却等待了 %v", elapsed)
+	}
+
+	// 定时 + 单账号：立即。
+	p1 := New(Config{SpreadWindow: time.Minute}).newAccountPacer(withScheduled(context.Background()), taskCheckin, 1)
+	if p1.Active() {
+		t.Fatal("单账号无需摊开")
+	}
+
+	// 手动：第一个立即，第二个等基线间隔。
+	manual := New(Config{}).newAccountPacer(context.Background(), taskCheckin, 2)
+	if manual.Active() {
+		t.Fatal("手动触发不应摊开")
+	}
+	start = time.Now()
+	if !manual.Wait(0) {
+		t.Fatal("第 0 个应立即放行")
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Millisecond {
+		t.Fatalf("手动第 0 个不应等待（等了 %v）", elapsed)
+	}
+	start = time.Now()
+	if !manual.Wait(1) {
+		t.Fatal("手动第 1 个应等完基线后放行")
+	}
+	if elapsed := time.Since(start); elapsed < 30*time.Millisecond {
+		t.Fatalf("手动第 1 个应立即等待基线间隔（等了 %v）", elapsed)
+	}
+}
+
+// 窗口比账号数还细（step=0）时退化为立即执行，不应 panic 或产生负延迟。
+func TestPacerDegeneratesWhenWindowSmallerThanAccounts(t *testing.T) {
+	s := New(Config{SpreadWindow: 2 * time.Nanosecond})
+	p := s.newAccountPacer(withScheduled(context.Background()), taskCheckin, 5)
+	if p.Active() {
+		t.Fatal("窗口细于账号数时应退化为立即执行")
+	}
+	if !p.Wait(4) {
+		t.Fatal("退化模式应立即放行")
+	}
 }
 
 // ctx 取消时 Wait 必须立刻返回 false（优雅停机不能挂在随机等待上）。
@@ -162,7 +227,7 @@ func TestPacerWaitHonoursCancel(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(withScheduled(context.Background()))
 	cancel()
-	p := s.newAccountPacer(ctx, taskCheckin, 3, 0)
+	p := s.newAccountPacer(ctx, taskCheckin, 3)
 	start := time.Now()
 	if p.Wait(0) {
 		t.Fatal("取消后 Wait 应返回 false")

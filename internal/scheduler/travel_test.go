@@ -104,9 +104,9 @@ func billingAndGrowthServer(stub *travelStub) *httptest.Server {
 // fastTravel 关闭账号间限速，避免测试白等 800ms。
 func fastTravel(t *testing.T) {
 	t.Helper()
-	old := travelAccountDelay
-	travelAccountDelay = 0
-	t.Cleanup(func() { travelAccountDelay = old })
+	old := manualAccountDelay
+	manualAccountDelay = 0
+	t.Cleanup(func() { manualAccountDelay = old })
 }
 
 // newTravelScheduler 构造 travel 相关依赖齐全的调度器。

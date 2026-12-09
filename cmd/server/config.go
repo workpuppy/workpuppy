@@ -857,6 +857,16 @@ func (c *Config) normalize() error {
 	if err := c.Schedule.Normalize(); err != nil {
 		return err
 	}
+	// 整批起点抖动 + 摊开窗口不能跨小时：random_delay_minutes 的偏移上限是"该时点
+	// 所在小时的剩余部分"，再叠加 spread_window 会把批次推过下一个整点，与"每小时
+	// 时点"的排程语义打架（也更容易与 21:30/22:30 这类相邻时点重叠）。
+	// 用最保守的上界（偏移最多占满一小时）做一次性校验，配错在启动期就暴露。
+	if c.Schedule.RandomDelayMinutes > 0 && c.SpreadWindowDur > 0 {
+		if total := time.Duration(c.Schedule.RandomDelayMinutes)*time.Minute + c.SpreadWindowDur; total > time.Hour {
+			return fmt.Errorf("schedule: random_delay_minutes(%dm) + spread_window(%s) = %s 超过 1 小时，批次会跨过下一个整点；请调小其中一项",
+				c.Schedule.RandomDelayMinutes, c.SpreadWindowDur, total)
+		}
+	}
 	return c.normalizePrompt()
 }
 

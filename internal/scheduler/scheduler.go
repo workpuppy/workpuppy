@@ -287,7 +287,7 @@ func (s *Scheduler) nextWake(now time.Time) (time.Time, []taskKind) {
 // 网络栈/DNS 1-2s 才恢复（issue #152 实测 dial tcp lookup no such host 与
 // Kernel-Power 507 standby exit ≤1s 重合），宽限 5s 覆盖 90%+ 唤醒场景。
 // 只对迟到补跑生效（准点触发零延迟），零配置（分析报告裁定全套配置不成比例）。
-// 测试可缩短（与 travelAccountDelay「测试可置 0」同口径）。
+// 测试可缩短（与 manualAccountDelay「测试可置 0」同口径）。
 var wakeupGraceDelay = schedDefaults().WakeupGraceDur
 
 // wakeupLateThreshold 迟到判定阈值：now 晚于槽位计划时刻超过 1s 才算迟到补跑。
@@ -449,9 +449,11 @@ func (s *Scheduler) Run(ctx context.Context) {
 
 // runBatch 并行派发一批任务（同一唤醒时刻的多类任务），等全部完成返回。
 // 供 Run 主循环与测试使用；ctx 取消时由各任务内部的 sleepCtx 快速收尾。
+//
+// account_delay_max_seconds>0 时改为**串行**：两批并发会在同一时间窗内对同一批账号
+// 各打一轮请求，把「账号之间摊开」的效果抵消掉。这一项现在只剩"同刻任务串行化"语义
+// （逐号间隔只在手动链路用 manual_account_delay，见 spread.go）。
 func (s *Scheduler) runBatch(ctx context.Context, kinds []taskKind) {
-	// Account staggering also serializes coincident task types. Otherwise two
-	// independent batches can operate on different accounts at the same time.
 	if s.cfg.AccountDelayMaxSeconds > 0 {
 		for _, kind := range kinds {
 			if ctx.Err() != nil {
@@ -501,16 +503,6 @@ func (s *Scheduler) runCheckinNow(ctx context.Context) {
 		log.Printf("scheduled checkin skipped: %v", err)
 	}
 }
-
-// checkinAccountDelay 相邻账号之间的最小间隔（issue #256）。
-//
-// 12 个账号一轮里，3 个国内版的签到请求落在 3 秒窗口内，上游直接回
-// `http 500 {"code":10001,"msg":"签到失败，请稍后重试"}`；同一批账号当天稍后
-// 手动单独点击全部成功，因此不是账号问题而是短时并发被限流。串行 + 固定间隔
-// 把一轮 12 个号摊到 30 秒以上，远低于上游限流窗口。
-// 配置了 account-delay-min/max 的定时遍历会在此基础上再叠加随机抖动（accountGap）。
-// 测试可置 0。
-var checkinAccountDelay = schedDefaults().CheckinAccountDelayDur
 
 // checkinRetryDelays 签到遇到上游瞬时拒绝时的退避序列（issue #256）。
 //
@@ -624,7 +616,7 @@ func (s *Scheduler) checkinAllScoped(ctx context.Context, only map[string]bool) 
 
 	// 定时触发时把整批摊在 15 分钟窗口内（分层随机 + 随机顺序，见 spread.go）；
 	// 手动触发保持原样（用户正在等结果）。
-	pacer := s.newAccountPacer(ctx, taskCheckin, len(targets), checkinAccountDelay)
+	pacer := s.newAccountPacer(ctx, taskCheckin, len(targets))
 	if pacer.Active() {
 		log.Printf("checkin spread: %d account(s) within %s", len(targets), pacer.Window().Round(time.Second))
 	}
@@ -755,7 +747,7 @@ func joinDetail(existing, add string) string {
 }
 
 // RunActivityNow 立即对池内所有可用账号执行对话活跃上报。
-// 禁用账号跳过；无 AccessToken 的跳过；账号间限速 activityAccountDelay。
+// 禁用账号跳过；无 AccessToken 的跳过；手动触发时按 manual_account_delay 逐号间隔。
 // CN 与 global 账号**都上报**（PR #45 实测国际版 /v2/report 可用）；单账号失败
 // 只记 WARN 不影响遍历。
 //
@@ -791,7 +783,7 @@ func (s *Scheduler) runActivity(ctx context.Context) {
 		}
 		targets = append(targets, a)
 	}
-	pacer := s.newAccountPacer(ctx, taskActivity, len(targets), activityAccountDelay)
+	pacer := s.newAccountPacer(ctx, taskActivity, len(targets))
 	if pacer.Active() {
 		log.Printf("activity spread: %d account(s) within %s", len(targets), pacer.Window().Round(time.Second))
 	}
@@ -1087,7 +1079,7 @@ func (s *Scheduler) runKeepalive(ctx context.Context) {
 		}
 		targets = append(targets, a)
 	}
-	pacer := s.newAccountPacer(ctx, taskKeepalive, len(targets), 0)
+	pacer := s.newAccountPacer(ctx, taskKeepalive, len(targets))
 	if pacer.Active() {
 		log.Printf("keepalive spread: %d account(s) within %s", len(targets), pacer.Window().Round(time.Second))
 	}

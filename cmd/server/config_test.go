@@ -292,6 +292,71 @@ func TestSpreadAndJitterDefaults(t *testing.T) {
 	}
 }
 
+// 合并后的手动间隔：默认 60s，且只在手动链路使用（定时链路用 spread_window）。
+func TestScheduleManualAccountDelayDefault(t *testing.T) {
+	c := Default()
+	if err := c.normalize(); err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if c.Schedule.ManualAccountDelay != "60s" || c.Schedule.ManualAccountDelayDur != 60*time.Second {
+		t.Fatalf("manual_account_delay=%q/%v want 60s/1m",
+			c.Schedule.ManualAccountDelay, c.Schedule.ManualAccountDelayDur)
+	}
+	// 显式配置生效（0 = 关闭手动间隔）。
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "m.json")
+	os.WriteFile(fp, []byte(`{"schedule":{"manual_account_delay":"0"}}`), 0o600)
+	c2, err := Load(fp)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c2.Schedule.ManualAccountDelayDur != 0 {
+		t.Errorf("显式 0 应关闭手动间隔：%v", c2.Schedule.ManualAccountDelayDur)
+	}
+}
+
+// 旧的三个按任务分开的账号间隔已删除：仍写着它们的配置能加载（不报错），
+// 但会被当成未知键上报 WARN —— 行为回落到统一的 manual_account_delay。
+func TestScheduleRemovedAccountDelayKeysBecomeUnknown(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "old.json")
+	os.WriteFile(fp, []byte(`{"schedule":{"checkin_account_delay":"3s","travel_account_delay":"3s","activity_account_delay":"3s"}}`), 0o600)
+	c, err := Load(fp)
+	if err != nil {
+		t.Fatalf("旧键不应导致加载失败: %v", err)
+	}
+	want := map[string]bool{
+		"schedule.checkin_account_delay":  true,
+		"schedule.travel_account_delay":   true,
+		"schedule.activity_account_delay": true,
+	}
+	for _, k := range c.UnknownKeys() {
+		delete(want, k)
+	}
+	if len(want) != 0 {
+		t.Fatalf("旧键应被报为未知键（启动 WARN）：缺 %v（实际 %v）", want, c.UnknownKeys())
+	}
+	if c.Schedule.ManualAccountDelayDur != 60*time.Second {
+		t.Errorf("旧键被忽略后应回落到 60s，实际 %v", c.Schedule.ManualAccountDelayDur)
+	}
+}
+
+// random_delay_minutes 的偏移 + spread_window 不得跨过 1 小时，否则加载期报错。
+func TestScheduleRandomDelayPlusSpreadMustFitInHour(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.json")
+	os.WriteFile(bad, []byte(`{"schedule":{"random_delay_minutes":45,"spread_window":"30m"}}`), 0o600)
+	if _, err := Load(bad); err == nil || !strings.Contains(err.Error(), "超过 1 小时") {
+		t.Fatalf("45m + 30m 应报错，实际 %v", err)
+	}
+
+	ok := filepath.Join(dir, "ok.json")
+	os.WriteFile(ok, []byte(`{"schedule":{"random_delay_minutes":45,"spread_window":"15m"}}`), 0o600)
+	if _, err := Load(ok); err != nil {
+		t.Fatalf("45m + 15m = 60m 应允许：%v", err)
+	}
+}
+
 // "0" 是合法值（关闭），不是"回落默认"。
 func TestSpreadAndJitterExplicitZero(t *testing.T) {
 	dir := t.TempDir()

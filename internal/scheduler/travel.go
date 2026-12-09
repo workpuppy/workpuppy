@@ -24,12 +24,6 @@ const (
 	travelStateArrived   = "arrived"
 )
 
-// travelAccountDelay 账号间限速：全量账号约 40s，避免上游风控。测试可置 0。
-var travelAccountDelay = schedDefaults().TravelAccountDelayDur
-
-// activityAccountDelay 活跃上报账号间限速：与旅行同口径，避免上游风控。测试可置 0。
-var activityAccountDelay = schedDefaults().ActivityAccountDelayDur
-
 // activityReportGap 同一账号内连续上报之间的间隔：5 连发模拟同一会话多轮对话，
 // 秒发易触发风控，故 1.5s 一条。测试可置 0。
 var activityReportGap = 1500 * time.Millisecond
@@ -70,8 +64,8 @@ func (s *Scheduler) RunTravelNow() {
 
 // runTravel 旅行巡检遍历，随 ctx 取消立即退出。
 // 禁用账号跳过；401/查询失败只跳过该账号本轮（不强刷 token，交 22:00 keepalive）；
-// 定时触发时整批摊在 15 分钟窗口内（spread.go），手动/关闭时退回固定间隔
-// travelAccountDelay。
+// 定时触发时整批用 spread_window 分桶摊开（spread.go）；手动触发按
+// manual_account_delay 逐号间隔。
 func (s *Scheduler) runTravel(ctx context.Context) {
 	s.runTravelSubset(ctx, s.travelTargets(), false)
 }
@@ -113,7 +107,7 @@ func (s *Scheduler) runTravelSubset(ctx context.Context, targets []*auth.Auth, c
 	}
 	defer s.travelMu.Unlock()
 
-	pacer := s.newAccountPacer(ctx, taskTravel, len(targets), travelAccountDelay)
+	pacer := s.newAccountPacer(ctx, taskTravel, len(targets))
 	if pacer.Active() {
 		log.Printf("travel spread: %d account(s) within %s", len(targets), pacer.Window().Round(time.Second))
 	}

@@ -2,36 +2,49 @@ package scheduler
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
 	"wp/internal/auth"
 )
 
-func TestScheduledAccountGapBoundsAndManualBypass(t *testing.T) {
-	s := New(Config{AccountDelayMinSeconds: 30, AccountDelayMaxSeconds: 120})
-	ctx := context.WithValue(context.Background(), scheduledAccountKey{}, true)
-	base := 800 * time.Millisecond
+// 手动链路的相邻账号间隔：基线（manual_account_delay）+ 可选抖动（account_delay_min/max）。
+func TestManualGapBoundsAndZeroRange(t *testing.T) {
+	old := manualAccountDelay
+	manualAccountDelay = 10 * time.Second
+	t.Cleanup(func() { manualAccountDelay = old })
+
+	s := New(Config{AccountDelayMinSeconds: 3, AccountDelayMaxSeconds: 8})
 	for i := 0; i < 100; i++ {
-		gap := s.accountGap(ctx, base)
-		if gap < base+30*time.Second || gap > base+120*time.Second {
-			t.Fatalf("gap out of range: %s", gap)
+		gap := s.manualGap()
+		if gap < 13*time.Second || gap > 18*time.Second {
+			t.Fatalf("gap out of range: %s want [13s,18s]", gap)
 		}
 	}
-	if got := s.accountGap(context.Background(), base); got != base {
-		t.Fatalf("manual pacing changed: %s", got)
-	}
 	s.cfg.AccountDelayMinSeconds, s.cfg.AccountDelayMaxSeconds = 0, 0
-	if got := s.accountGap(ctx, base); got != base {
-		t.Fatalf("zero range changed old pacing: %s", got)
+	if got := s.manualGap(); got != 10*time.Second {
+		t.Fatalf("零范围应回落到基线：%s", got)
+	}
+	// 非法范围（min>max / 超上限）同样回落基线，不产生负等待。
+	s.cfg.AccountDelayMinSeconds, s.cfg.AccountDelayMaxSeconds = 30, 10
+	if got := s.manualGap(); got != 10*time.Second {
+		t.Fatalf("非法范围应回落基线：%s", got)
 	}
 }
 
-func TestScheduledCheckinAccountWaitCanBeCancelled(t *testing.T) {
+// 定时摊开的等待必须可被 ctx 取消（优雅停机不能卡在睡到槽位上）。
+func TestSpreadWaitCanBeCancelled(t *testing.T) {
 	s, p := newCheckinS(t, &checkinStub{checkinBody: `{"code":0,"data":{}}`, resourceRemain: 100})
 	p.Add(&auth.Auth{UID: "u2", AccessToken: "at", RefreshToken: "rt", ExpiresAt: 9999999999})
-	s.cfg.AccountDelayMinSeconds, s.cfg.AccountDelayMaxSeconds = 30, 120
-	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), scheduledAccountKey{}, true), 100*time.Millisecond)
+	s.cfg.SpreadWindow = 5 * time.Second // 第二个号要等到窗口深处
+	// 桶内抽签钉到 0：第一个号（桶 0）立即开始，第二个落在 2.5s 后，必定被 ctx 取消打断。
+	oldRand := spreadRandInt63n
+	spreadRandInt63n = func(int64) int64 { return 0 }
+	t.Cleanup(func() { spreadRandInt63n = oldRand })
+
+	ctx, cancel := context.WithTimeout(withScheduled(context.Background()), 100*time.Millisecond)
 	defer cancel()
 	started := time.Now()
 	out, err := s.checkinAll(ctx)
@@ -39,37 +52,32 @@ func TestScheduledCheckinAccountWaitCanBeCancelled(t *testing.T) {
 		t.Fatalf("cancelled batch: out=%v err=%v", out, err)
 	}
 	if time.Since(started) > time.Second {
-		t.Fatal("cancellation waited for random delay")
+		t.Fatal("cancellation waited for the spread slot")
 	}
-	// Manual entry still processes both accounts immediately with the same config.
+	// 手动入口：不摊开，只有 manual_account_delay（测试里已被 TestMain 置 0）→ 两个号都跑。
 	out, err = s.CheckinAll()
 	if err != nil || len(out) != 2 {
 		t.Fatalf("manual batch: out=%v err=%v", out, err)
 	}
 }
 
-func TestScheduledScriptsReceiveAccountRangeOnlyOnAutomaticEntry(t *testing.T) {
-	// 任务二进制必须先存在：Go 化之后 runSchool/runCat 找不到二进制会直接 WARN 返回，
-	// 不会构造任何命令。
+// 合并后脚本类任务不再被追加 --account-delay-* 参数：定时/手动都是同一条命令行
+// （逐号间隔只属于手动入口的 scheduler 内遍历，脚本有自己节奏）。
+func TestScriptCommandsHaveNoAccountDelayFlags(t *testing.T) {
 	installTaskBins(t, TaskBinSchool, TaskBinRunner)
 	f := installFakeExec(t)
-	s := New(Config{AccountDelayMinSeconds: 30, AccountDelayMaxSeconds: 120})
+	s := New(Config{AccountDelayMinSeconds: 3, AccountDelayMaxSeconds: 15})
 	s.RunSchoolNow()
-	// 手工入口：ALL --run --yes —— 二进制路径是 Program 参数，不在 args 里。
-	if len(f.lastArgs) != 3 {
-		t.Fatalf("manual school flags changed: %v", f.lastArgs)
-	}
+	manual := append([]string(nil), f.lastArgs...)
 	s.dispatch(context.Background(), taskSchool)
-	if len(f.lastArgs) != 7 || f.lastArgs[3] != "--account-delay-min" || f.lastArgs[4] != "30" || f.lastArgs[6] != "120" {
-		t.Fatalf("scheduled school flags missing: %v", f.lastArgs)
+	scheduled := append([]string(nil), f.lastArgs...)
+	if len(manual) != len(scheduled) {
+		t.Fatalf("手动/定时命令行不一致：manual=%v scheduled=%v", manual, scheduled)
 	}
-	s.RunCatNow()
-	if len(f.lastArgs) != 4 {
-		t.Fatalf("manual cat flags changed: %v", f.lastArgs)
-	}
-	s.dispatch(context.Background(), taskCat)
-	if len(f.lastArgs) != 8 || f.lastArgs[4] != "--account-delay-min" {
-		t.Fatalf("scheduled cat flags missing: %v", f.lastArgs)
+	for _, a := range scheduled {
+		if strings.HasPrefix(a, "--account-delay") {
+			t.Fatalf("不应再追加账号延迟参数：%v", scheduled)
+		}
 	}
 }
 

@@ -169,8 +169,8 @@ func (s *Scheduler) runCat(ctx context.Context) {
 // runScriptTask 跑脚本类任务，并按需把账号摊开。
 //
 // 两种形态：
-//   - 手动触发 / 摊开关闭：一次 `ALL` 跑完整池（行为与改造前一致，方便对照排障）；
-//   - 定时触发：**每个账号一次子进程**，各自落在自己的随机时刻上（spread.go）。
+//   - 手动触发 / 定时但未摊开（窗口=0）：一次 `ALL` 跑完整池（脚本自己控制节奏）；
+//   - 定时触发且摊开：**每个账号一次子进程**，各自落在自己桶里的时刻（spread.go）。
 //     拆成多进程而不是进程内串行，是因为脚本自己会遍历账号并以固定节奏发请求——
 //     只有把"什么时候启一个账号"移到调度器，才谈得上按账号摊开。
 func (s *Scheduler) runScriptTask(ctx context.Context, name, bin string, args []string, kind taskKind) {
@@ -193,12 +193,12 @@ func (s *Scheduler) runScriptTask(ctx context.Context, name, bin string, args []
 		}
 	}
 
-	pacer := s.newAccountPacer(ctx, kind, len(uids), 0)
+	pacer := s.newAccountPacer(ctx, kind, len(uids))
 	if !pacer.Active() || len(uids) == 0 {
 		argv := make([]string, 0, len(args)+2)
 		argv = append(argv, bin, "ALL")
 		argv = append(argv, args...)
-		runScriptContext(ctx, name, dir, [][]string{s.accountScriptArgs(ctx, argv)})
+		runScriptContext(ctx, name, dir, [][]string{argv})
 		return
 	}
 

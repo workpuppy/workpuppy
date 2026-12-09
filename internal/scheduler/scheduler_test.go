@@ -25,7 +25,7 @@ import (
 // 开着它跑测试要么等十几分钟、要么被 ctx 取消。验证摊开行为的用例自己
 // t.Setenv("WP_TASK_SPREAD", "10m") 显式打开。
 func TestMain(m *testing.M) {
-	checkinAccountDelay = 0
+	manualAccountDelay = 0
 	checkinRetryDelays = nil
 	// 同账号内连续请求的随机抖动由 Config.IntraJitterMin/Max 控制（零值 = 关闭），
 	// 因此 New(Config{}) 天然不等待；需要验证抖动的用例自行设置这两个字段。

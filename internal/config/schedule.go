@@ -40,9 +40,11 @@ type Schedule struct {
 	// 上游按 CST 判定（见 scheduler.travelDay / pool.checkinDay），与这里无关。
 	Timezone string `json:"timezone"`
 	// Location Timezone 的解析结果（不落盘），供 scheduler 直接用，避免每轮唤醒再解析。
-	Location               *time.Location `json:"-"`
-	AccountDelayMinSeconds int            `json:"account_delay_min_seconds"`
-	AccountDelayMaxSeconds int            `json:"account_delay_max_seconds"`
+	Location *time.Location `json:"-"`
+	// AccountDelayMin/MaxSeconds 手动触发时的额外抖动（秒）：叠加在 manual_account_delay 上，
+	// 让手动批次不是等距直线。max=0 = 不加抖动；max>0 时同一时刻的多类任务还会串行执行。
+	AccountDelayMinSeconds int `json:"account_delay_min_seconds"`
+	AccountDelayMaxSeconds int `json:"account_delay_max_seconds"`
 	// RandomDelayMinutes spreads each enabled daily slot within its scheduled
 	// hour. Zero preserves the exact-hour schedule; the supported maximum is 60.
 	RandomDelayMinutes int `json:"random_delay_minutes"`
@@ -61,10 +63,11 @@ type Schedule struct {
 
 	// ── 遍历节奏（时长字符串；"0" = 关闭/不等）────────────────────────────
 	// 这些以前硬编码在 internal/scheduler 里，现在统一由 config.default.json 提供。
-	CheckinAccountDelay  string `json:"checkin_account_delay"`  // 签到相邻账号最小间隔（默认 30s）
-	TravelAccountDelay   string `json:"travel_account_delay"`   // 旅行相邻账号间隔（默认 30s）
-	ActivityAccountDelay string `json:"activity_account_delay"` // 活跃上报相邻账号间隔（默认 5s）
-	CheckinRefreshSkew   string `json:"checkin_refresh_skew"`   // 签到前多久判定 token 将过期（默认 10m）
+	// ManualAccountDelay 手动触发时的账号间隔（默认 60s）：只有**手动**链路
+	// （后台「一键签到」/「一键猫猫旅行」/ `wp activity` / 手动保活）才按它逐号间隔；
+	// 定时链路不用这一项——它靠 schedule.spread_window 把一批账号均匀摊开。
+	ManualAccountDelay string `json:"manual_account_delay"`
+	CheckinRefreshSkew string `json:"checkin_refresh_skew"` // 签到前多久判定 token 将过期（默认 10m）
 	// BalanceRefreshInterval 定期刷新所有账号余额的间隔（时长字符串，默认 30m；"0" = 关闭）。
 	// 每次逐号调用只读 billing 接口（UserResource），把权威余额回写池；负差额会记进
 	// 积分日账本的"调整"（积分过期/上游回收/本地估算误差）。
@@ -75,9 +78,7 @@ type Schedule struct {
 	CheckinRetryDelays []string `json:"checkin_retry_delays"`
 
 	// 以下为解析结果（json:"-"），供 scheduler 直接使用。
-	CheckinAccountDelayDur    time.Duration   `json:"-"`
-	TravelAccountDelayDur     time.Duration   `json:"-"`
-	ActivityAccountDelayDur   time.Duration   `json:"-"`
+	ManualAccountDelayDur     time.Duration   `json:"-"`
 	CheckinRefreshSkewDur     time.Duration   `json:"-"`
 	BalanceRefreshIntervalDur time.Duration   `json:"-"`
 	WakeupGraceDur            time.Duration   `json:"-"`
@@ -313,9 +314,7 @@ func (s *Schedule) Normalize() error {
 		raw string
 		out *time.Duration
 	}{
-		{"checkin_account_delay", s.CheckinAccountDelay, &s.CheckinAccountDelayDur},
-		{"travel_account_delay", s.TravelAccountDelay, &s.TravelAccountDelayDur},
-		{"activity_account_delay", s.ActivityAccountDelay, &s.ActivityAccountDelayDur},
+		{"manual_account_delay", s.ManualAccountDelay, &s.ManualAccountDelayDur},
 		{"checkin_refresh_skew", s.CheckinRefreshSkew, &s.CheckinRefreshSkewDur},
 		{"balance_refresh_interval", s.BalanceRefreshInterval, &s.BalanceRefreshIntervalDur},
 		{"wakeup_grace", s.WakeupGrace, &s.WakeupGraceDur},

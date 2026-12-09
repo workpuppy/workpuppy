@@ -15,7 +15,7 @@ package scheduler
 //
 // 本提交为 RED：引用尚未实现的 awaitWakeupGrace，编译失败即 RED 证据；
 // 下一提交补实现转 GREEN。wakeupGraceDelay 生产 5s、测试缩短（var 可改，
-// 与 travelAccountDelay「测试可置 0」同口径）。
+// 与 manualAccountDelay「测试可置 0」同口径）。
 
 import (
 	"context"

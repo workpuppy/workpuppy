@@ -47,9 +47,7 @@
     "intra_request_jitter_min": "10s",
     "intra_request_jitter_max": "30s",
     "random_delay_minutes": 0,
-    "checkin_account_delay": "30s",
-    "travel_account_delay": "30s",
-    "activity_account_delay": "5s",
+    "manual_account_delay": "60s",
     "balance_refresh_interval": "30m",
     "checkin_retry_delays": [
       "5s",

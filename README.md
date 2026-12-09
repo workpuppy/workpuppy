@@ -45,7 +45,7 @@
 | 会话粘性 | 同一对话固定走同一账号（conversation 四键 → `prompt_cache_key` → 首条 user 消息兜底），保护上游前缀缓存 |
 | 故障隔离 | 软冷却、硬冷却、熔断（指数退避）、连败降权，401/429/5xx 分类处理，互不叠加取更长者 |
 | 指纹伪装 | 伪造官方桌面端 UA / `X-IDE-*` 头组，请求体黑名单指纹脱敏，可配出口线路 |
-| 定时积分 | 签到、活跃上报、猫猫旅行、token 保活、开学季、夜猫子六类任务，账号之间随机分布 |
+| 定时积分 | 签到、活跃上报、猫猫旅行、token 保活、开学季、夜猫子六类任务，账号按窗口均匀摊开 |
 | 管理后台 | 概览 / 账号 / 模型 / 测试台 / 扫码加号，Tabler（内嵌 Bootstrap 5）+ 原生 JS、无前端构建 |
 | 管理凭据 | 与 `/v1` 的接入 key **完全分离**；首次打开页面时由用户设置，密码以加盐 10 轮 SHA256 的哈希存进 `data/config.json` |
 | 接入 | 下游 key 不再写死在配置里：每把 key 选定**版本（中国 cn / 全球 global）**，再独立勾选**可调用的账号**与**可用模型**，选号/粘性/模型清单/状态视图全按「版本 + 授权」分流；key 落盘 `data/access-keys.json`（0600） |
@@ -281,32 +281,30 @@ key 明文保存在 `data/access-keys.json`（0600），升级/重启都不会�
   不额外打上游做探测；
 - 只在「今天已有到点时点」且「该做的还没做完」时补，**只补一轮**（任务本身按自然日幂等）；
 - 新账号只补**这一批新 UID**，不会把老账号顺带重打一遍；
-- 补跑沿用 `spread_window` / 账号间隔 / 同号请求抖动的同一套节奏，只是把起点从"时点"换成"触发时刻"；
+- 补跑按**定时链路**处理：新号/重启后的这一轮同样用 `spread_window` 均匀摊开，起点从"时点"换成"触发时刻"；
 - **不回溯**：昨天漏掉的不会重放（上游已翻篇，重放只会是无效请求）。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `startup_catchup` | `true` | 启动与新账号纳管时补跑今天已过点但没做完的签到 / 猫猫旅行；`false` = 关闭（两种入口一起关） |
 
-**节奏与随机分布**（避免"一眼机器"的特征）：
+**节奏与摊开**（避免"一眼机器"的特征）：
 
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `activity_report_count` | `5` | 每次活跃上报连发多少条（领猫前置需 5 次对话） |
-| `spread_window` | `"30m"` | **账号之间**的随机分布：定时触发时每个账号的执行时刻 = 时点 + `uniform(0, 窗口)`。`"0"` = 关闭（回到固定间隔顺序执行） |
+| `spread_window` | `"30m"` | **仅定时任务**：把一批账号**均匀摊开**在 `[时点, 时点+窗口)` 内——窗口切成 N 个等宽桶，每个账号在自己桶里随机取一点（覆盖均匀、间隔不固定）。`"0"` = 到点立即执行 |
+| `manual_account_delay` | `"60s"` | **仅手动触发**：第 1 个账号立即执行，之后每号间隔这么久（叠加下面的抖动）。定时任务不用它 |
 | `intra_request_jitter_min` | `"10s"` | **同一账号**相邻请求之间的随机间隔下限（签到「刷新 → 签到 → 查余额」等） |
 | `intra_request_jitter_max` | `"30s"` | 上述间隔上限（`min > max` 加载期报错；两者都 `0` = 关闭） |
-| `random_delay_minutes` | `0` | **整批起点**在小时内的小幅抖动（0–60 分钟）；`0` = 严格按时点 |
-| `checkin_account_delay` | `"30s"` | 签到相邻账号最小间隔（3 个号同时连打会被上游 `10001` 拒） |
-| `travel_account_delay` | `"30s"` | 猫猫旅行相邻账号间隔 |
-| `activity_account_delay` | `"5s"` | 活跃上报相邻账号间隔 |
+| `random_delay_minutes` | `0` | **整批起点**在小时内的小幅抖动（0–60 分钟）；与 `spread_window` 之和不得超过 1 小时（加载期校验） |
 | `balance_refresh_interval` | `"30m"` | **定期刷新全部账号余额**：每 N 逐号调一次只读 billing 接口并回写池（负差额记入日账本「调整」）；`"0"` = 关闭，最小 5m。global 账号不签到，靠它保持余额新鲜 |
 | `checkin_retry_delays` | `["5s","15s","60s"]` | 签到瞬时失败（HTTP 5xx / code 10001）的退避序列；`[]` = 不重试 |
 | `checkin_refresh_skew` | `"10m"` | 签到前多久判定 token 将过期并预刷新 |
 | `wakeup_grace` | `"5s"` | 睡眠唤醒后、补跑错过的槽位前的网络宽限 |
 | `catchup_window` | `"24h"` | 补跑窗口：早于 `now-窗口` 的槽位不再补跑（关机几天不重放） |
-| `account_delay_min_seconds` | `3` | 账号间额外抖动下限（秒），叠加在上述基线上 |
-| `account_delay_max_seconds` | `15` | 账号间额外抖动上限（秒）；`>0` 时同时把同类任务串行化 |
+| `account_delay_min_seconds` | `3` | **手动**抖动下限（秒），叠加在 `manual_account_delay` 上 |
+| `account_delay_max_seconds` | `15` | **手动**抖动上限（秒）；`>0` 时同时把同一时刻的多类任务（如签到+旅行）串行化 |
 
 ### `admin` —— 管理面
 
@@ -616,13 +614,14 @@ export WP_ADMIN_PASSWORD='你在页面初始化时设置的密码'
 
 | 层 | 配置 | 作用 |
 |---|---|---|
-| 整批起点 | `random_delay_minutes` | 整批在小时内的小幅偏移（可选） |
-| 账号之间 | `spread_window`（默认 30m） | 每个账号的时刻 = 时点 + `uniform(0, 窗口)`，按延迟升序执行，账号与时刻的对应关系再洗牌 |
+| 整批起点 | `random_delay_minutes` | 整批在小时内的小幅偏移（可选；与摊开窗口之和 ≤ 1 小时） |
+| 账号之间（定时） | `spread_window`（默认 30m） | **分桶随机**：窗口切成 N 等份，每个账号在自己那格内随机取点；按时刻升序执行，账号与格子的对应关系再洗牌。`0` = 到点立即执行 |
+| 账号之间（手动） | `manual_account_delay`（默认 60s）+ `account_delay_min/max_seconds`（3–15s 抖动） | 手动触发时逐号间隔；第 1 个立即执行 |
 | 账号之内 | `intra_request_jitter_min/max`（默认 10s–30s） | 同一账号的连续请求之间随机等待（签到「刷新 → 签到 → 查余额」等） |
 
-- **手动触发不摊开**：后台「全部签到」/`signin.sh`/`wpctl checkin` 立即执行（用户在等结果），
-  只保留账号内随机间隔。
-- 脚本类任务（开学季、夜猫子）在定时触发时**逐账号起子进程**，各落在自己的时刻。
+- **定时与手动分流**：定时只摊开（不逐号等待）；手动不摊开（按固定间隔逐号）。
+- 脚本类任务（开学季、夜猫子）在定时触发且摊开时**逐账号起子进程**，各落在自己的格子时刻；
+  手动/未摊开时仍是一次 `ALL` 跑完（脚本自身节奏）。
 - 机器睡眠/关机跨过的槽位会在 `catchup_window` 内补跑；更老的槽位直接放弃（不重放一周）。
 
 ---
@@ -667,7 +666,7 @@ cmd/wpctl/           命令行客户端
 cmd/login|signin|credit|trial|acct|stats|activity|taskrunner|school/   辅助二进制
 internal/server/     HTTP handler、管理面、冷却/风控、指标
 internal/pool/       账号池：选号、熔断、冷却、状态快照
-internal/scheduler/  六类定时任务 + 随机分布 + 账号节奏
+internal/scheduler/  六类定时任务 + 均匀摊开 + 账号节奏
 internal/upstream/   上游客户端：请求构造、指纹、SSE、模型目录
 internal/auth/       账号凭据模型
 internal/config/     排程配置段（server 与 activity 共用）
@@ -741,7 +740,7 @@ docker pull ghcr.io/workpuppy/workpuppy:latest
 | `/admin/*` 回 404 | 管理面关闭（初始化之前属正常，初始化会自动打开）；若被手动关掉，改 `data/config.json` 的 `admin.enabled` 后重启 |
 | 启动日志出现「配置里有未知键」 | 该键名在 `config.default.json` 里不存在（多半拼错/多打字），当前会被忽略；对照默认配置改正即可 |
 | 管理密码忘了 | 删掉 `data/config.json` 的 `admin.password` 字段并重启 → 页面重新引导初始化 |
-| 签到失败 `code 10001` | 上游短时并发限流：调大 `schedule.checkin_account_delay` / `checkin_retry_delays` |
+| 签到失败 `code 10001` | 上游短时并发限流：调大 `schedule.manual_account_delay`（手动）/ `schedule.spread_window`（定时）/ `checkin_retry_delays` |
 | 上游 403 WAF | 降低 `pool.max_in_flight` / `max_in_flight_global`，核对 `upstream.client_*` 指纹，必要时配 `proxies` 出口 |
 | 客户端显示空回复（思考模型） | 保持 `reasoning_as_content: true`；若出现重复显示则设 `false` |
 | 模型上下文被截断 | 调 `models.default_context_window`，或确认上游模型声明 |
