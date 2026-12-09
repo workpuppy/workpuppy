@@ -791,7 +791,7 @@ func (c *Config) normalize() error {
 		c.SpreadWindowDur = 0
 	}
 	// 同账号内连续请求的随机间隔（schedule.intra_request_jitter_min/max）：
-	// 空值回落默认 1s / 3s；"0" 是合法值（关闭）；min>max 视为配置错误（早报错早发现）。
+	// 空值回落默认 10s / 30s；"0" 是合法值（关闭）；min>max 视为配置错误（早报错早发现）。
 	if c.Schedule.IntraRequestJitterMin == "" {
 		c.Schedule.IntraRequestJitterMin = defaults().Schedule.IntraRequestJitterMin
 	}
