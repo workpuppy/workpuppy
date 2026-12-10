@@ -338,9 +338,9 @@ func TestAccountCreditChartWiring(t *testing.T) {
 	for _, want := range []string{
 		"data-chart-uid", "openCreditChart", "chartRows", "dayLabels", "CREDIT_SERIES",
 		"renderOverviewChart", "renderChart", "creditChartOption", "window.echarts",
-		// 分段刻度：0–50 / 50–100 / 100–500 / 500–1k / 1k–5k / 5k–1万 …，每段等高、
-		// 段内线性；区间底色走 yAxis.splitArea（有底色就不画辅助线），段边界标签
-		// 显示原始积分；上界吸附到下一段基准。
+		// 分段刻度：0–500 / 500–1k / 1k–5k / 5k–1万 / 1万–5万 …，每段等高、段内线性；
+		// 区间底色走 yAxis.splitArea（有底色就不画辅助线），段边界标签显示原始积分；
+		// 上界刚好覆盖统计区间内的最大值。
 		"bandMap", "chartBandEdges", "splitArea", "fmtBand",
 	} {
 		if !strings.Contains(body, want) {
