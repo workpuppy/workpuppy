@@ -418,20 +418,21 @@ function chartTheme() {
   };
 }
 
-// fmtBand 段边界标签用的紧凑数字（1000 → 1k，12000 → 1.2万，3400 → 3.4k）。
-// 不补 ".0"：边界就是 0 / 100 / 1k / 1万 / 10万，多一个零头只是噪声。
+// fmtBand 段边界标签用的紧凑数字，统一成"数字 + 中文单位"（500 / 1千 / 5千 / 1万 / 1.86万）。
+// 不用 k/M 这类英文缩写：整块界面都是中文量级（万 / 亿），混着 k 读起来要换算。
+// 不补 ".0"：边界就是 0 / 500 / 1千 / 1万，多一个零头只是噪声。
 function fmtBand(v) {
   const n = Number(v) || 0;
   const abs = Math.abs(n);
   const trim = (x) => String(Number(x.toFixed(2)));
   if (abs >= 1e8) return trim(n / 1e8) + '亿';
   if (abs >= 1e4) return trim(n / 1e4) + '万';
-  if (abs >= 1e3) return trim(n / 1e3) + 'k';
+  if (abs >= 1e3) return trim(n / 1e3) + '千';
   return String(Math.round(n));
 }
 
 // ── 分段刻度：每段等高、段内线性 ────────────────────────────────
-// 轴被切成若干「区间」：0–500 / 500–1k / 1k–5k / 5k–1万 / 1万–5万 / 5万–10万 /
+// 轴被切成若干「区间」：0–500 / 500–1千 / 1千–5千 / 5千–1万 / 1万–5万 / 5万–10万 /
 // 10万–50万 …（每个数量级取 5× 与 10× 两档为界，第一段 0–500），每段在画布上占
 // **同样高度**，段内按原始积分**线性**映射。换来三件事：
 //   - 段内"多 1 点积分 = 多同样多的像素"，读数可以直接目测，不再被对数拧过；
@@ -439,28 +440,37 @@ function fmtBand(v) {
 //   - 段边界本身就是刻度标签，区间底色交替，边界一眼能认，所以不再画辅助线。
 // 代价是低值段被整段放大：段数越少，0–500 占的画布越高。
 //
-// 段数不写死：铺到最大值所在的那一档，上界**刚好覆盖**统计区间内的最大值
-// （1.86万 → 1.86万，而不是吸附到 5万）——多出来的空白就是被压扁的高值区。
+// 段数不写死：铺到最大值所在的那一档，上沿取"最大值向上取整到显示单位的整数"
+// （1.86万 → 2万），所以轴顶既不留一大段空白，标签也永远是好读的整数。
 const BAND_STEPS = [
   500, 1e3, 5e3, 1e4, 5e4, 1e5, 5e5, 1e6, 5e6, 1e7, 5e7, 1e8, 5e8, 1e9, 5e9, 1e10,
 ];
 
-// chartBandEdges 生成区间边界：0, 500, 1k, 5k, 1万, 5万, 10万, 50万, … 最后一段的
-// 上沿就是统计区间里的最大值。
-// 唯一例外：最大值只比上一段基准高一点点（残段不足上一段的 2%）时，上沿退回该基准：
-// 否则会出现"1 个单位宽却占一整段高"的畸形区间，那一点波动会被放大成悬崖。
+// ceilBandTop 把轴上限向上取整到"显示单位的整数"：1.86万 → 2万，121.3万 → 122万，
+// 5.2千 → 6千。单位跟着量级走（十位 / 千 / 万 / 亿），和 fmtBand 的标签同一套，
+// 所以轴顶一定是 2万 这种整数，而不是 18600。
+// 顺带解决"轴顶跟着实时余额抖"的问题：只有跨过整单位时才跳一档。
+function ceilBandTop(n) {
+  const abs = Math.max(0, Math.abs(Number(n) || 0));
+  let unit = 10;
+  if (abs >= 1e8) unit = 1e8;
+  else if (abs >= 1e4) unit = 1e4;
+  else if (abs >= 1e3) unit = 1e3;
+  return Math.ceil(abs / unit) * unit;
+}
+
+// chartBandEdges 生成区间边界：0, 500, 1千, 5千, 1万, 5万, 10万, 50万, … 最后一段的
+// 上沿是 ceilBandTop(最大值)；它可能正好落在某个基准上，那就不会重复加边。
 // 没有数据（全 0 或不足 500）时是 0–500 的单段线性，不会出现退化轴。
 function chartBandEdges(maxRaw) {
   const n = Math.max(0, Number(maxRaw) || 0);
+  const top = Math.max(BAND_STEPS[0], ceilBandTop(n));
   const edges = [0];
-  let last = 0;
   for (const s of BAND_STEPS) {
-    if (s >= n) break;
+    if (s >= top) break;
     edges.push(s);
-    last = s;
   }
-  if (edges.length === 1) return [0, BAND_STEPS[0]];
-  if (n - last > last * 0.02) edges.push(n);
+  edges.push(top);
   return edges;
 }
 
