@@ -378,7 +378,7 @@ function stopOverviewPolling() {
 
 // ── 账号 ────────────────────────────────────────────────────
 
-// ── 积分曲线（ECharts：三条独立折线，共用对数刻度轴）────────────────────────
+// ── 积分曲线（ECharts：三条独立折线，共用分段刻度轴）────────────────────────
 // 数据源：GET /admin/credit-daily?days=30 —— histories[] 已按天给出**每账号**
 // earned/spent/adjust/credits_end，所以 7/15/30 天只是同一份数据切片，不需要额外接口。
 //
@@ -389,12 +389,13 @@ function stopOverviewPolling() {
 // 早期版本把它们堆在同一个 stack 里，导致「调整=0」被画到「获得+消耗」的累计高度
 // （工具提示是 0、图上却不是 0）；现在不堆叠，读数与曲线一致。
 
-// 三条序列的语义（ax 字段决定挂哪个轴；flow=true 是流水线）。
+// 三条序列的语义（flow=true 是流水线，画得更细、不出数据点）。
 // 「核销」= 消耗 + 过期&校正：曲线上画两项之和，tooltip 仍显示 A+B 让来源可核对。
+// 三条线共用一根 y 轴（分段刻度），不堆叠：0 就是 0。
 const CREDIT_SERIES = [
-  { key: 'credits', name: '日终总计', color: '#206bc4', ax: 'left' },
-  { key: 'earned', name: '获得', color: '#2fb344', ax: 'right', flow: true },
-  { key: 'writeoff', name: '核销', color: '#d63939', ax: 'right', flow: true },
+  { key: 'credits', name: '日终总计', color: '#206bc4' },
+  { key: 'earned', name: '获得', color: '#2fb344', flow: true },
+  { key: 'writeoff', name: '核销', color: '#d63939', flow: true },
 ];
 
 // chartInstances 每个宿主一个 ECharts 实例（切区间/切主题复用，不重复 init）。
@@ -411,44 +412,43 @@ function chartTheme() {
     tooltipBg: dark ? 'rgba(24,32,44,.96)' : 'rgba(255,255,255,.98)',
     tooltipText: dark ? '#e6eaf0' : '#182433',
     tooltipBorder: dark ? '#39424e' : '#e6e7e9',
+    // 区间底色（splitArea 两色交替，奇数段透明）：canvas 拿不到 CSS 变量，只能按主题给值。
+    band: dark
+      ? ['rgba(255,255,255,.045)', 'rgba(255,255,255,0)']
+      : ['rgba(32,107,196,.05)', 'rgba(32,107,196,0)'],
   };
 }
 
-// fmtAxis 坐标轴刻度用的紧凑数字（12000 → 1.2万，3400 → 3.4k）。
-function fmtAxis(v) {
-  const abs = Math.abs(v);
-  if (abs >= 10000) return (v / 10000).toFixed(abs >= 100000 ? 0 : 1) + '万';
-  if (abs >= 1000) return (v / 1000).toFixed(abs >= 10000 ? 0 : 1) + 'k';
-  return String(Math.round(v));
+// fmtBand 段边界标签用的紧凑数字（1000 → 1k，12000 → 1.2万，3400 → 3.4k）。
+// 不补 ".0"：边界就是 0 / 100 / 1k / 1万 / 10万，多一个零头只是噪声。
+function fmtBand(v) {
+  const n = Number(v) || 0;
+  const abs = Math.abs(n);
+  const trim = (x) => String(Number(x.toFixed(2)));
+  if (abs >= 1e8) return trim(n / 1e8) + '亿';
+  if (abs >= 1e4) return trim(n / 1e4) + '万';
+  if (abs >= 1e3) return trim(n / 1e3) + 'k';
+  return String(Math.round(n));
 }
 
-// ── 对数刻度（带偏移）：压低低值区占比 ────────────────────────────────
-// 纯 log1p 会让 0–100 吃掉太多轴高；改成 log10(v + 1000)，把低值段抬离 0。
-// 轴上限不写死：由 chartBaselines 按数据最大值取 1/2/5 刻度，刚好覆盖数据。
-const SCALE_OFFSET = 1000;
-
-function scaleData(v, axisMaxRaw) {
-  const n = Math.max(0, Number(v) || 0);
-  const cap = Math.max(1, Number(axisMaxRaw) || 1);
-  const span = Math.log10((cap + SCALE_OFFSET) / SCALE_OFFSET);
-  if (span <= 0) return 0;
-  return Math.log10((n + SCALE_OFFSET) / SCALE_OFFSET) / span;
-}
-
-// invScale 仅供调试/反解：把缩放后的坐标还原成原始积分。
-function invScale(v, axisMaxRaw) {
-  const cap = Math.max(1, Number(axisMaxRaw) || 1);
-  const span = Math.log10((cap + SCALE_OFFSET) / SCALE_OFFSET);
-  const n = Math.max(0, Number(v) || 0);
-  return SCALE_OFFSET * Math.pow(10, n * span) - SCALE_OFFSET;
-}
+// ── 分段刻度：每段等高、段内线性 ────────────────────────────────
+// 轴被切成若干「区间」：0–100 / 100–1k / 1k–1万 / 1万–10万 / 10万–100万 …
+// （10 的幂为界，第一段 0–100 不是完整数量级），每段在画布上占**同样高度**，
+// 段内按原始积分**线性**映射。换来三件事：
+//   - 段内"多 1 点积分 = 多同样多的像素"，读数可以直接目测，不再被对数拧过；
+//   - 段与段之间才压缩（否则 0–100 放在 10 万的轴上会被压成一条线，根本看不见）；
+//   - 段边界本身就是刻度标签（0/100/1k/1万/…），区间底色交替，边界一眼能认。
+// 代价是低值段被整段放大：段数越少，0–100 占的画布越高（4 段时占 1/4）。
+// 这是"低值也要看得见"的必然结果——想让它安静，就只能把低值段压窄。
+//
+// 段数不写死：只铺到「统计区间内最大值」所在的那一档。上界吸附到 1/2/5 基准
+// （1.86万 → 2万）：既不留大段空白，也不会因为"今天"那点是实时余额而每 5 秒
+// 抖一次轴（收口到精确最大值会让整条线跟着呼吸）。
+const BAND_STEPS = [100, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11];
 
 // chartBaselines 生成"常识基准线"：0 / 1 / 2 / 5 / 10 / 20 / 50 / 100 / 200 / 500 / 1000 …
-// 即每个数量级取 1×、2×、5× 三档（k≥0，个位也算），最后一条 ≥ 数据最大值
-// （这样顶端刻度总有意义）。
-// 为什么不按等分：对数轴上等分出来的刻度是 0/6/54/402/3k 这种"看着像随机数"的值；
-// 1/2/5 阶梯是工程上最顺手的量级参照，10 与 20、200 与 500 之间一眼能定位。
-// 低值区仍然会被日志压缩，由 creditChartOption 按缩放后的间距再筛线/标签。
+// 即每个数量级取 1×、2×、5× 三档（k≥0，个位也算），最后一条 ≥ 数据最大值。
+// 现在只用来给分段刻度的**上界**挑一个稳定档位（1.86万 → 2万）。
 function chartBaselines(maxRaw) {
   const out = [0];
   for (let k = 0; k <= 12; k++) {
@@ -462,15 +462,45 @@ function chartBaselines(maxRaw) {
   return out;
 }
 
-// creditChartOption 组装 ECharts option：三条线**各自独立**（不堆叠）画在同一个
-// 对数刻度轴上。早期版本把四条线放进同一个 stack，结果"调整=0"的那条线会被画到
+// chartBandEdges 生成区间边界：0, 100, 1k, 1万, … 直到覆盖最大值的那个上界。
+// 上界最少 100：整池/单号全为 0 时轴仍是 0–100 的单段线性，不会出现 0–1 的怪轴。
+function chartBandEdges(maxRaw) {
+  const baselines = chartBaselines(Math.max(0, Number(maxRaw) || 0));
+  const top = Math.max(100, baselines[baselines.length - 1]);
+  const edges = [0];
+  for (const s of BAND_STEPS) {
+    if (s < top) edges.push(s);
+  }
+  edges.push(top);
+  return edges;
+}
+
+// bandMap 把原始积分映射成轴坐标：第 k 段占 [k, k+1]，段内线性。
+// 超出上界的值夹到顶端（正常不会发生：上界就是按最大值取的）。
+function bandMap(v, edges) {
+  const n = Math.max(0, Number(v) || 0);
+  for (let i = 0; i < edges.length - 1; i++) {
+    if (n < edges[i + 1]) return i + (n - edges[i]) / (edges[i + 1] - edges[i]);
+  }
+  return edges.length - 1;
+}
+
+// invBand 仅供调试/反解：把轴坐标还原成原始积分（tooltip 直接读原始 rows，不走它）。
+function invBand(y, edges) {
+  const n = Math.max(0, Math.min(edges.length - 1, Number(y) || 0));
+  const i = Math.min(edges.length - 2, Math.floor(n));
+  return edges[i] + (n - i) * (edges[i + 1] - edges[i]);
+}
+
+// creditChartOption 组装 ECharts option：三条线**各自独立**（不堆叠）画在同一根
+// 分段刻度轴上。早期版本把四条线放进同一个 stack，结果"调整=0"的那条线会被画到
 // "获得+消耗"的累计高度，看起来和获得持平——工具提示写着 0、图上却不是 0。
 function creditChartOption(labels, rows) {
   const t = chartTheme();
   // 图例顺序：两条流水在前，日终余额最后（余额量级最大，放最后更符合阅读顺序）。
   const order = [...CREDIT_SERIES.filter((s) => s.flow), CREDIT_SERIES[0]];
 
-  // 轴上限不写死：按数据最大值取 1/2/5 基准，刚好覆盖数据即可。
+  // 段边界按三条线里最大的那个值取：流水和余额共用一把尺，段数只够覆盖余额即可。
   let maxPositive = 0;
   rows.forEach((r) => {
     order.forEach((s) => {
@@ -478,36 +508,18 @@ function creditChartOption(labels, rows) {
       if (raw > maxPositive) maxPositive = raw;
     });
   });
-  const baselines = chartBaselines(maxPositive);
-  const axisRawMax = baselines[baselines.length - 1];
-  // 每条线喂 scaleData(自己的值, axisRawMax)：0 仍然是 0，不会被相邻序列抬高。
+  const edges = chartBandEdges(maxPositive);
+  const bands = edges.length - 1;
+  // 每条线喂 bandMap(自己的值)：0 仍然是 0，不会被相邻序列抬高。
   const seriesData = new Map(order.map((s) => [
-    s.key, rows.map((r) => scaleData(r[s.key], axisRawMax)),
+    s.key, rows.map((r) => bandMap(r[s.key], edges)),
   ]));
-  // 顶端留 3%：最后一条基准线的标签不会贴到画布上边缘。
-  const axisMax = scaleData(axisRawMax, axisRawMax) * 1.03;
-  // 低值区被日志压缩后基准线会挤在一起：先按"缩放后至少占轴高 1.2%"筛线，
-  // 标签再按 3% 抽稀；0 与最后一条始终保留。
-  const LINE_GAP = axisMax * 0.012;
-  const LABEL_GAP = axisMax * 0.03;
-  const marks = [];
-  let lastLineY = -Infinity;
-  let lastLabelY = -Infinity;
-  baselines.forEach((v, i) => {
-    const y = scaleData(v, axisRawMax);
-    const isLast = v === axisRawMax;
-    if (marks.length && !isLast && y - lastLineY < LINE_GAP) return;
-    const show = i === 0 || isLast || y - lastLabelY >= LABEL_GAP;
-    if (show) lastLabelY = y;
-    marks.push({ v, y, show });
-    lastLineY = y;
-  });
 
   return {
     animationDuration: 280,
     textStyle: { fontFamily: 'inherit' },
-    // 右侧留出基准线标签的宽度（标签挂在线的末端）
-    grid: { left: 56, right: 12, top: 34, bottom: 2, containLabel: true },
+    // 左侧留给段边界标签（0/100/1k/1万…）；顶部留一点，最上面那条边界标签不贴边。
+    grid: { left: 8, right: 12, top: 34, bottom: 2, containLabel: true },
     legend: {
       top: 0, left: 0, itemWidth: 10, itemHeight: 10, icon: 'roundRect',
       textStyle: { color: t.text, fontSize: 11 },
@@ -518,7 +530,7 @@ function creditChartOption(labels, rows) {
       borderColor: t.tooltipBorder,
       textStyle: { color: t.tooltipText, fontSize: 12 },
       axisPointer: { type: 'line', lineStyle: { color: t.axis } },
-      // 图上的数经过对数刻度压缩，tooltip 直接读原始 rows，避免露出缩放值。
+      // 图上的数经过分段刻度压缩，tooltip 直接读原始 rows，避免露出缩放值。
       formatter: (params) => {
         const i = params && params.length ? params[0].dataIndex : 0;
         const r = rows[i];
@@ -543,15 +555,19 @@ function creditChartOption(labels, rows) {
       axisLabel: { color: t.text, fontSize: 11, hideOverlap: true },
     },
     yAxis: {
-      // 轴本身不画刻度/标签：基线由下面 series 的 markLine 按"常识基准线"画
-      // （0/10/50/100/500/1k/5k/1万…），标签用原始积分值。
-      type: 'value', min: 0, max: axisMax, position: 'left',
+      // 轴不画刻度线：区间底色（splitArea）+ 段边界（splitLine）就是刻度。
+      // interval:1 = 每个区间恰好一格；axisLabel 把 0/1/2/3 翻译成 0/100/1k/1万…
+      type: 'value', min: 0, max: bands, interval: 1, position: 'left',
       axisLine: { show: false },
       axisTick: { show: false },
-      axisLabel: { show: false },
-      splitLine: { show: false },
+      splitLine: { show: true, lineStyle: { color: t.split, width: 1 } },
+      splitArea: { show: true, areaStyle: { color: t.band } },
+      axisLabel: {
+        show: true, color: t.text, fontSize: 10, margin: 8,
+        formatter: (v) => (Number.isInteger(v) && edges[v] != null ? fmtBand(edges[v]) : ''),
+      },
     },
-    series: order.map((s, idx) => ({
+    series: order.map((s) => ({
       // 三条线各自独立、不堆叠：每条线的位置只由自己的值决定（0 就画在 0 上）。
       name: s.name,
       type: 'line', smooth: 0.25,
@@ -562,22 +578,6 @@ function creditChartOption(labels, rows) {
       emphasis: { focus: 'series' },
       z: s.flow ? 2 : 3,
       data: seriesData.get(s.key),
-      // 基准线只挂在第一条 series 上（不然四条会重复画同一组线）
-      markLine: idx === 0 ? {
-        silent: true, symbol: 'none', animation: false,
-        lineStyle: { color: t.split, width: 1, type: 'solid' },
-        label: { position: 'start', color: t.text, fontSize: 10, distance: 6 },
-        data: marks.map((m) => ({
-          yAxis: m.y,
-          label: {
-            // 0 与最后一条必显，其余按缩放后的间距抽稀（线可能更多，标签不重叠）
-            show: m.show,
-            // 标签就是原始整数（0/10/50/100/500/1000/5000…），不做 1k/1万 的缩写：
-            // 基准线只有几条，直白数字更好对
-            formatter: String(m.v),
-          },
-        })),
-      } : undefined,
     })),
   };
 }
