@@ -26,6 +26,19 @@
 - `shots/`：headless Edge 截图（`--headless=new --screenshot=... --virtual-time-budget=4000`）。
 - `commit-*.txt`：本次提交信息草稿，配合 `git commit -F` 使用。
 
+### README 截图怎么更新
+
+`docs/images/*.png` 是入库的界面截图，重拍流程（脚本都在 `.theme-preview/`，不入库）：
+
+1. `make-fixture.js` 生成演示数据（4 个账号 + 14 天账本）到 `run/`，注意它会先删掉
+   `data/*.bak`——账本有「备份更完整就覆盖主文件」的兜底，不删会拿到上一轮的数据。
+2. `run/wp.exe -config config.json` 起真实服务（端口 7873，所有定时任务已关，不会打上游）。
+3. `shoot.js` 用 CDP 驱动 headless Edge：写 localStorage 里的管理密码与主题 → 整页 reload → 截图。
+   把结果覆盖到 `docs/images/` 即可。
+
+演示数据里 **`cool_kind` 必须是数字**（`CoolKind` 是 int），写成字符串会让整份 `state.json` 反序列化失败，
+表现为账号全部 credits=0。
+
 ## 代码风格
 
 - 注释用中文，写「为什么」而不是复述代码；被推翻的旧方案在注释里留一句结论。
