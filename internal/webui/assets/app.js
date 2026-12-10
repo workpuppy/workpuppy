@@ -408,7 +408,6 @@ function chartTheme() {
   return {
     text: dark ? '#9aa4b2' : '#667382',
     axis: dark ? '#39424e' : '#e6e7e9',
-    split: dark ? 'rgba(255,255,255,.07)' : 'rgba(24,36,51,.08)',
     tooltipBg: dark ? 'rgba(24,32,44,.96)' : 'rgba(255,255,255,.98)',
     tooltipText: dark ? '#e6eaf0' : '#182433',
     tooltipBorder: dark ? '#39424e' : '#e6e7e9',
@@ -432,46 +431,31 @@ function fmtBand(v) {
 }
 
 // ── 分段刻度：每段等高、段内线性 ────────────────────────────────
-// 轴被切成若干「区间」：0–100 / 100–1k / 1k–1万 / 1万–10万 / 10万–100万 …
-// （10 的幂为界，第一段 0–100 不是完整数量级），每段在画布上占**同样高度**，
-// 段内按原始积分**线性**映射。换来三件事：
+// 轴被切成若干「区间」：0–50 / 50–100 / 100–500 / 500–1k / 1k–5k / 5k–1万 /
+// 1万–5万 / 5万–10万 / 10万–50万 …（每个数量级取 5× 与 10× 两档为界，
+// 第一段 0–50），每段在画布上占**同样高度**，段内按原始积分**线性**映射。换来三件事：
 //   - 段内"多 1 点积分 = 多同样多的像素"，读数可以直接目测，不再被对数拧过；
-//   - 段与段之间才压缩（否则 0–100 放在 10 万的轴上会被压成一条线，根本看不见）；
-//   - 段边界本身就是刻度标签（0/100/1k/1万/…），区间底色交替，边界一眼能认。
-// 代价是低值段被整段放大：段数越少，0–100 占的画布越高（4 段时占 1/4）。
-// 这是"低值也要看得见"的必然结果——想让它安静，就只能把低值段压窄。
+//   - 段与段之间才压缩（否则 0–50 放在 10 万的轴上会被压成一条线，根本看不见）；
+//   - 段边界本身就是刻度标签，区间底色交替，边界一眼能认，所以不再画辅助线。
+// 代价是低值段被整段放大：段数越少，0–50 占的画布越高。
 //
-// 段数不写死：只铺到「统计区间内最大值」所在的那一档。上界吸附到 1/2/5 基准
-// （1.86万 → 2万）：既不留大段空白，也不会因为"今天"那点是实时余额而每 5 秒
-// 抖一次轴（收口到精确最大值会让整条线跟着呼吸）。
-const BAND_STEPS = [100, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11];
+// 段数不写死：只铺到「统计区间内最大值」所在的那一档，上界吸附到**下一段基准**
+// （1.86万 → 5万），最上面那段总是完整的一格；也不会因为"今天"那点是实时余额而
+// 每 5 秒抖一次轴（收口到精确最大值会让整条线跟着呼吸）。
+const BAND_STEPS = [
+  50, 100, 500, 1e3, 5e3, 1e4, 5e4, 1e5, 5e5, 1e6, 5e6, 1e7, 5e7, 1e8, 5e8, 1e9, 5e9, 1e10,
+];
 
-// chartBaselines 生成"常识基准线"：0 / 1 / 2 / 5 / 10 / 20 / 50 / 100 / 200 / 500 / 1000 …
-// 即每个数量级取 1×、2×、5× 三档（k≥0，个位也算），最后一条 ≥ 数据最大值。
-// 现在只用来给分段刻度的**上界**挑一个稳定档位（1.86万 → 2万）。
-function chartBaselines(maxRaw) {
-  const out = [0];
-  for (let k = 0; k <= 12; k++) {
-    const p = Math.pow(10, k);
-    for (const m of [1, 2, 5]) {
-      const v = m * p;
-      out.push(v);
-      if (v >= maxRaw) return out;
-    }
-  }
-  return out;
-}
-
-// chartBandEdges 生成区间边界：0, 100, 1k, 1万, … 直到覆盖最大值的那个上界。
-// 上界最少 100：整池/单号全为 0 时轴仍是 0–100 的单段线性，不会出现 0–1 的怪轴。
+// chartBandEdges 生成区间边界：0, 50, 100, 500, 1k, 5k, 1万, 5万, … 直到覆盖最大值的
+// 下一段基准（最上面那段总是完整的一格）。
+// 没有数据（全 0）时退化成 0–50 的单段线性，不会出现 0–1 的怪轴。
 function chartBandEdges(maxRaw) {
-  const baselines = chartBaselines(Math.max(0, Number(maxRaw) || 0));
-  const top = Math.max(100, baselines[baselines.length - 1]);
+  const n = Math.max(0, Number(maxRaw) || 0);
   const edges = [0];
   for (const s of BAND_STEPS) {
-    if (s < top) edges.push(s);
+    edges.push(s);
+    if (s >= n) break;
   }
-  edges.push(top);
   return edges;
 }
 
@@ -555,12 +539,12 @@ function creditChartOption(labels, rows) {
       axisLabel: { color: t.text, fontSize: 11, hideOverlap: true },
     },
     yAxis: {
-      // 轴不画刻度线：区间底色（splitArea）+ 段边界（splitLine）就是刻度。
-      // interval:1 = 每个区间恰好一格；axisLabel 把 0/1/2/3 翻译成 0/100/1k/1万…
+      // 轴不画刻度线也不画辅助线：区间底色（splitArea）+ 左侧边界标签就是刻度。
+      // interval:1 = 每个区间恰好一格；axisLabel 把 0/1/2/3 翻译成 0/50/100/500/1k…
       type: 'value', min: 0, max: bands, interval: 1, position: 'left',
       axisLine: { show: false },
       axisTick: { show: false },
-      splitLine: { show: true, lineStyle: { color: t.split, width: 1 } },
+      splitLine: { show: false },
       splitArea: { show: true, areaStyle: { color: t.band } },
       axisLabel: {
         show: true, color: t.text, fontSize: 10, margin: 8,
