@@ -1305,15 +1305,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		h.cfg.Pool.NoteSuccess(acct.UID)
-		// 这次成功是「凭证又能用了」的最强证据：连带解除凭证失效标记（含写回 auth
+		// 这次成功是「凭证又能用了」的最强证据：连带解除凭证失效标记（内存 + auth
 		// 文件），否则重启后文件里的旧标记又会把好号挡在选号之外。
-		// 只在确有标记时才写盘（正常成功路径零 IO）。
-		if acct.TokenInvalidValue() {
-			if err := acct.ClearTokenInvalid(); err != nil {
-				log.Printf("WARN: [server] 解除凭证失效标记失败 acct=%s: %v",
-					logfmt.Label(acct.UID, acct.Nickname), err)
-			}
-		}
+		// 未标记时是空操作（零 IO）。注意：面板「启用」**不**走这条路——启用解的是
+		// 禁用位，不代表上游重新接受这份凭证。
+		h.cfg.Pool.ClearTokenInvalid(acct.UID)
 		// 本次实际承接账号（定点验证回显用）。必须在写响应体之前落头：流式分支随后就
 		// 由 StreamHint 发 SSE 头，非流式分支走 writeJSON，两处都在此之后。
 		w.Header().Set(servedAccountHeader, acct.UID)
@@ -1451,12 +1447,19 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		label := logfmt.Label(forcedUID, "")
 		if errors.As(lastErr, &ue) {
 			summary := "指定账号 " + label + " 本次请求失败（" + ue.Kind.String() + "）"
-			if st, ok := h.cfg.Pool.Status(forcedUID); ok && st.AuthFails > 0 {
-				th := st.AuthFailThreshold
-				if th <= 0 {
-					th = pool.SessionDeadThreshold()
+			if st, ok := h.cfg.Pool.Status(forcedUID); ok {
+				switch {
+				case st.TokenInvalid:
+					// 懒判定已生效：这次失败已经把它从选号里摘出去了。
+					summary += "；已标记为「凭证失效」并移出选号（需重新扫码/接码覆盖 auth 文件后才会恢复）"
+				case st.AuthFails > 0:
+					// 钩子没接线的嵌入形态：仍走连续计数，文案别暗示"启用能复位"。
+					th := st.AuthFailThreshold
+					if th <= 0 {
+						th = pool.SessionDeadThreshold()
+					}
+					summary += fmt.Sprintf("；上游已连续 %d/%d 次拒绝该凭证", st.AuthFails, th)
 				}
-				summary += fmt.Sprintf("；上游已连续 %d/%d 次拒绝该凭证（达阈值自动禁用，账号页点「启用」可复位）", st.AuthFails, th)
 			}
 			msg = summary + "\n" + msg
 		} else {
@@ -1514,7 +1517,7 @@ func (h *Handler) forcedAccountBlocked(uid, bareModel, realm string, scope pool.
 		if reason := strings.TrimSpace(st.TokenInvalidReason); reason != "" {
 			msg += "（" + reason + "）"
 		}
-		return msg + "：重新扫码/接码覆盖 auth 文件或点「启用」后再验证"
+		return msg + "：需重新扫码/接码覆盖 auth 文件后才会恢复"
 	case st.Cooling:
 		reason := strings.TrimSpace(st.Reason)
 		if reason == "" {

@@ -84,10 +84,11 @@ func (h *Handler) adminAccountDisable(w http.ResponseWriter, r *http.Request) {
 }
 
 // adminAccountEnable 启用：解除禁用（唯一解除入口，手动与系统禁用一并解除），
-// 连续 12153 计数一并清零；同时解除「凭证失效」标记（含写回 auth 文件）。
+// 连续 12153 计数一并清零。
 //
-// 为什么启用也要解标记：这是运维的手动兜底——就地换好了凭证但 accessToken 恰好
-// 没变、或确认上游已恢复时，不该被"凭证失效"继续挡在选号之外。
+// 注意：**不解除「凭证失效」标记**。那个标记的含义是"上游已经拒绝过这份凭证"，
+// 点一下启用并不会让上游重新接受它——能恢复的只有重新扫码/接码换一份凭证。
+// 把两者混在一起只会让人以为"启用一下就好了"，实际下一跳依旧 401。
 func (h *Handler) adminAccountEnable(w http.ResponseWriter, r *http.Request) {
 	uid, ok := adminUID(w, r)
 	if !ok {
@@ -97,9 +98,6 @@ func (h *Handler) adminAccountEnable(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		writeOpenAIError(w, http.StatusNotFound, "not_found", "account not found: "+uid)
 		return
-	}
-	if h.cfg.Pool.ClearTokenInvalid(uid) {
-		changed = true
 	}
 	writeJSON(w, http.StatusOK, h.adminStateOf(uid, changed))
 }

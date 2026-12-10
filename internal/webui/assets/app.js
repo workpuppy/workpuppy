@@ -801,15 +801,15 @@ function statusBadge(a) {
       ? el('span', { class: 'badge text-bg-secondary status-badge', text: '手动禁用', title: a.disabled_reason || '' })
       : el('span', { class: 'badge text-bg-danger status-badge', text: '系统禁用', title: a.disabled_reason || '' });
   }
-  // 凭证失效（内存懒判定）：上游任一次 401/12153 即置位，已移出选号；
-  // 重新扫码覆盖 auth 文件 / 任意成功调用 / 点「启用」都会自动解除。
+  // 凭证失效（内存 + auth 文件标记）：上游任一次 401/12153 即置位，已移出选号；
+  // 恢复只有一条路——重新扫码/接码覆盖 auth 文件换一份凭证。
   if (a.token_invalid) {
     return el('span', {
       class: 'badge text-bg-danger status-badge',
       text: '凭证失效',
       title: (a.token_invalid_reason || '上游已拒绝该凭证') +
         (a.token_invalid_at ? ' · ' + fmtAgo(a.token_invalid_at) : '') +
-        '（已移出选号；重新扫码/接码或点「启用」后自动恢复）',
+        '（已移出选号；需重新扫码/接码覆盖 auth 文件后才会恢复）',
     });
   }
   if (a.cooling) return el('span', { class: 'badge text-bg-warning status-badge', text: '冷却 ' + fmtDuration(a.cool_remaining_sec) });
@@ -928,7 +928,8 @@ async function loadAccounts() {
     const data = await api('/admin/accounts');
     state.accounts = data.accounts || [];
     const counts = data.counts || {};
-    // 「凭证失效」单列（有才显示）：它和「禁用」是两个解除动作——重登 vs 点启用。
+    // 「凭证失效」单列（有才显示）：它和「禁用」是两个不同的东西——前者只能靠
+    // 重新扫码换凭证恢复，后者靠「启用」。混在一列会让人误以为启用一下就能好。
     const invalid = Number(counts.token_invalid || 0);
     $('#accountsHint').textContent =
       '共 ' + state.accounts.length + ' 个 · 健康 ' + (counts.healthy || 0) +

@@ -113,8 +113,12 @@ func (p *Pool) MarkTokenInvalid(uid, reason string) (found, changed bool) {
 
 // ClearTokenInvalid 解除「凭证失效」标记（内存 + auth 文件），返回是否确实有变更。
 //
-// 解除点：重新扫码/接码覆盖 auth 文件（新 Auth 天然不带标记，这里只是兜底调用）、
-// 任一次上游调用成功、面板点「启用」。三者都意味着「这份凭证又能用了」。
+// 解除点只有两个：
+//   - 重新扫码/接码覆盖 auth 文件（新 Auth 天然不带标记，watcher 热加载后自动消失）；
+//   - 任一次上游调用成功（handler 侧在 NoteSuccess 后调用——证明账号还活着）。
+//
+// 面板「启用」**不解除**本标记：它清的是禁用位，而"上游拒绝过这份凭证"这件事
+// 不会因为点一下按钮就改变（用户实测反馈：启用后依旧 401）。
 func (p *Pool) ClearTokenInvalid(uid string) bool {
 	p.mu.RLock()
 	e, ok := p.byUID[uid]
@@ -668,7 +672,8 @@ func (p *Pool) countsBreakdownForRealmScoped(realm string, scope Scope) countsBr
 		// 具体是哪种来源看 /status 账号级的 disabled_source。
 		case e.disabled:
 			b.disabled++
-		// 凭证失效（懒判定）：与禁用同为「不参与选号」，但会自愈（重登/"启用"）。
+		// 凭证失效（懒判定）：与禁用同为「不参与选号」，但解除方式不同——
+		// 它只能靠重新扫码/接码换一份凭证（或一次成功调用）恢复，点「启用」无效。
 		// 六桶里单独一桶，账号页才能把「该重登」和「该启用」分开。
 		case e.a.TokenInvalidValue():
 			b.tokenInvalid++
@@ -800,8 +805,8 @@ func (p *Pool) statusOf(uid string, e *entry) Status {
 		Disabled:       e.disabled,
 		DisabledSource: string(e.disabledSource),
 		Resting:        e.resting,
-		// 凭证失效（懒判定）：与 disabled 分开透出 —— 前者自愈（重登/"启用"），
-		// 后者是终态；账号页据此显示 ⚠️ 与「凭证失效」徽章并把它从"在线"里摘掉。
+		// 凭证失效（懒判定）：与 disabled 分开透出 —— 前者只能靠重扫换凭证解除，
+		// 后者靠「启用」；账号页据此显示 ⚠️ 与「凭证失效」徽章并把它从"在线"里摘掉。
 		TokenInvalid:       tokenInvalid,
 		TokenInvalidReason: tokenInvalidReason,
 		TokenInvalidAt:     tokenInvalidAt,

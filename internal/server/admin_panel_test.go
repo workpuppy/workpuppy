@@ -435,8 +435,12 @@ func TestAdminPlaygroundForcedAccount401ReportsAuthFails(t *testing.T) {
 	if strings.Contains(body, "no_healthy_account") {
 		t.Fatalf("定点验证失败不应再回 no_healthy_account：%s", body)
 	}
-	if !strings.Contains(body, "1/3") {
-		t.Fatalf("文案应带「已连续 1/3 次拒绝该凭证」：%s", body)
+	// 懒判定已生效：文案必须指向"已标记凭证失效、要重扫"，不能再说"点启用可复位"。
+	if !strings.Contains(body, "凭证失效") || !strings.Contains(body, "重新扫码") {
+		t.Fatalf("文案应说明已判凭证失效且需重扫：%s", body)
+	}
+	if strings.Contains(body, "启用") {
+		t.Fatalf("文案不应暗示「启用」能恢复凭证失效：%s", body)
 	}
 
 	st, ok := p.Status("123")
@@ -528,6 +532,49 @@ func TestAdminAccountsShowsTokenInvalid(t *testing.T) {
 	}
 	if resp.Counts["disabled"] != 0 {
 		t.Fatalf("counts.disabled = %d want 0（凭证失效不应混进禁用）", resp.Counts["disabled"])
+	}
+}
+
+// 「启用」不得解除「凭证失效」标记。
+//
+// 用户实测反馈：启用后下一跳依旧 401 —— 启用清的是禁用位，而"上游拒绝过这份凭证"
+// 这件事不会因为点一下按钮就改变。恢复只能重扫换凭证（或任一次调用成功），
+// 所以账号页 ⚠️ 提示里也不再写"或点启用"。
+func TestAdminEnableDoesNotClearTokenInvalid(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "workbuddy-888.json")
+	a := auth.NewFromLogin("888", "", "被拒号", "at", "rt", "copilot.tencent.com", "cn", 4102444800)
+	a.FilePath = fp
+	if err := a.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
+
+	p := pool.New("")
+	t.Cleanup(p.Close)
+	p.Add(a)
+	p.MarkTokenInvalid("888", "上游拒绝凭证（auth_rejected）：401 Authorization Required")
+	// 常见组合：chat 撞 12153 已把账号系统禁用，运维点「启用」。
+	p.Disable("888", "12153 session dead")
+
+	h := NewHandler(Config{Pool: p, Upstream: upstream.New(), AccessKeys: testAccessKeys(testAPIKey), AdminAuth: adminauth.MustNew(testAdminPW), AdminEnabled: true})
+
+	w := adminReq(h, http.MethodPost, "/admin/accounts/888/enable", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("enable status=%d body=%s", w.Code, w.Body.String())
+	}
+	st, _ := p.Status("888")
+	if st.Disabled {
+		t.Fatal("启用应解除禁用位")
+	}
+	if !st.TokenInvalid {
+		t.Fatal("启用不应解除凭证失效标记（只能重扫换凭证恢复）")
+	}
+	raw, _ := os.ReadFile(fp)
+	if !strings.Contains(string(raw), `"token_invalid": true`) {
+		t.Fatalf("auth 文件里的标记不应被启用抹掉：%s", raw)
+	}
+	if p.PickByUIDForModel("888", "") != nil {
+		t.Fatal("凭证失效的号不应因启用而回到选号")
 	}
 }
 

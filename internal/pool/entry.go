@@ -96,8 +96,8 @@ type Status struct {
 	// Resting 休养中：不接下游流量，但签到/上报/旅行/保活照跑（与 disabled 独立）。
 	Resting bool `json:"resting"`
 	// TokenInvalid 凭证失效标记（内存 + auth 文件双写）：上游任一次 401/12153
-	// 即置位并立即退出选号与自动任务；重新扫码覆盖 auth 文件 / 成功调用 / 手工
-	// 「启用」任一发生即自动解除。见 auth.Auth.TokenInvalid。
+	// 即置位并立即退出选号与自动任务；只有重新扫码/接码覆盖 auth 文件（或任一次
+	// 上游调用成功）才会解除——点「启用」不解除。见 auth.Auth.TokenInvalid。
 	TokenInvalid       bool      `json:"token_invalid,omitempty"`
 	TokenInvalidReason string    `json:"token_invalid_reason,omitempty"`
 	TokenInvalidAt     time.Time `json:"token_invalid_at,omitempty"`

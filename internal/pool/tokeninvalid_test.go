@@ -142,7 +142,7 @@ func TestRescanKeepsInvalidNewCredentialClears(t *testing.T) {
 	}
 }
 
-// 手工解除（面板「启用」/ 成功调用）：内存 + 文件一起清，并把连续凭证失败计数归零
+// 手工解除（成功调用路径）：内存 + 文件一起清，并把连续凭证失败计数归零
 // （否则新 token 再吃 2 次 401 就自动禁用，等于把自愈又绕回死路）。
 func TestClearTokenInvalidClearsFileAndCounter(t *testing.T) {
 	dir := t.TempDir()

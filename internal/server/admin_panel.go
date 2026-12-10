@@ -110,12 +110,12 @@ func (h *Handler) adminAccounts(w http.ResponseWriter, r *http.Request) {
 			row.TokenWarning = true
 			row.TokenWarningReason = "账号缺少 accessToken，需要重新扫码或接码"
 		} else if row.TokenInvalid {
-			// 内存标记（懒判定）：任一次上游 401/12153 即置位，账号已退出选号。
-			// 解除方式：重新扫码/接码覆盖 auth 文件（accessToken 变了）、任一次成功
-			// 调用、或点「启用」。这里把原因原样带出来（含上游原文摘要）。
+			// 内存 + auth 文件里的懒判定标记：任一次上游 401/12153 即置位，账号已退出选号。
+			// 恢复**只有一条路**：重新扫码/接码覆盖 auth 文件（换一份凭证）。点「启用」不能
+			// 恢复——它解除的是禁用位，而不是"上游不再拒绝这份 token"（实测用户反馈）。
 			row.TokenWarning = true
 			row.TokenWarningReason = "凭证被上游拒绝，已移出选号：" + row.TokenInvalidReason +
-				"（重新扫码/接码或点「启用」后自动恢复）"
+				"（需重新扫码/接码覆盖 auth 文件后才会恢复）"
 		} else if row.ExpiresAt > 0 && row.RemainingSec <= 0 {
 			row.TokenWarning = true
 			row.TokenWarningReason = "accessToken 可能已过期，需要重新扫码或接码"
