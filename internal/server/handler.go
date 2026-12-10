@@ -403,7 +403,7 @@ func (h *Handler) statusPayloadForKey(k *accesskey.Key) map[string]any {
 // scope 非 nil 时再按账号白名单过滤。账号列表与汇总数必须用**同一组**范围，
 // 否则下游会看到「0 个账号却有 N 个 healthy」的自相矛盾快照。
 func (h *Handler) statusPayloadScopedRealm(realm string, scope pool.Scope) map[string]any {
-	total, healthy, cooling, disabled, inFlightFull := h.cfg.Pool.CountsDetailedForRealmScoped(realm, scope)
+	total, healthy, cooling, disabled, tokenInvalid, inFlightFull := h.cfg.Pool.CountsWithTokenInvalidForRealmScoped(realm, scope)
 	sticky := 0
 	if h.cfg.StickyCount != nil {
 		sticky = h.cfg.StickyCount()
@@ -417,15 +417,17 @@ func (h *Handler) statusPayloadScopedRealm(realm string, scope pool.Scope) map[s
 	// 行对照即可读出「探索→毕业」全链路（单一事实来源，不做双表示）。零回归只增键。
 	exploreEvents, exploreLast := h.cfg.Pool.CostExploreStatus()
 	// realm_totals 按域分组的计数汇总（双 realm 并存时运维一眼看到各域可用性）：
-	// 只新增字段，既有 total/healthy/cooling/disabled/in_flight_full 汇总键不变（零回归）。
-	// 数据面 key 指定了版本时，另一域必须归零——否则 global key 的 /status 会在
+	// 既有 total/healthy/cooling/disabled/in_flight_full 汇总键不变（零回归），
+	// 只新增 token_invalid —— disabled 现在只统计真正的禁用位（凭证失效单列），
+	// 概览才能把「该启用」与「该重登」分开画。
+	// 数据面 key 指定了服务区时，另一域必须归零——否则 global key 的 /status 会在
 	// realm_totals.cn 里看到它根本调不到的 cn 账号数量。
-	cnCounts := countsMapFrom(h.cfg.Pool.CountsDetailedForRealmScoped("cn", scope))
-	globalCounts := countsMapFrom(h.cfg.Pool.CountsDetailedForRealmScoped("global", scope))
+	cnCounts := countsMapFrom(h.cfg.Pool.CountsWithTokenInvalidForRealmScoped("cn", scope))
+	globalCounts := countsMapFrom(h.cfg.Pool.CountsWithTokenInvalidForRealmScoped("global", scope))
 	if realm == "cn" {
-		globalCounts = countsMapFrom(0, 0, 0, 0, 0)
+		globalCounts = countsMapFrom(0, 0, 0, 0, 0, 0)
 	} else if realm == "global" {
-		cnCounts = countsMapFrom(0, 0, 0, 0, 0)
+		cnCounts = countsMapFrom(0, 0, 0, 0, 0, 0)
 	}
 	return map[string]any{
 		"accounts":       h.cfg.Pool.ListScopedForRealm(realm, scope),
@@ -433,6 +435,7 @@ func (h *Handler) statusPayloadScopedRealm(realm string, scope pool.Scope) map[s
 		"healthy":        healthy,
 		"cooling":        cooling,
 		"disabled":       disabled,
+		"token_invalid":  tokenInvalid,
 		"in_flight_full": inFlightFull,
 		"realm_totals": map[string]map[string]int{
 			"cn":     cnCounts,
@@ -448,13 +451,14 @@ func (h *Handler) statusPayloadScopedRealm(realm string, scope pool.Scope) map[s
 	}
 }
 
-// countsMapFrom 把 CountsDetailed 五元组编码为 /status realm_totals 的字段对象。
-func countsMapFrom(total, healthy, cooling, disabled, inFlightFull int) map[string]int {
+// countsMapFrom 把六桶计数编码为 /status realm_totals 的字段对象。
+func countsMapFrom(total, healthy, cooling, disabled, tokenInvalid, inFlightFull int) map[string]int {
 	return map[string]int{
 		"total":          total,
 		"healthy":        healthy,
 		"cooling":        cooling,
 		"disabled":       disabled,
+		"token_invalid":  tokenInvalid,
 		"in_flight_full": inFlightFull,
 	}
 }

@@ -220,6 +220,7 @@ type accountRow struct {
 	Cooling       bool    `json:"cooling"`
 	CoolRemaining int64   `json:"cool_remaining_sec"`
 	Disabled      bool    `json:"disabled"`
+	TokenInvalid  bool    `json:"token_invalid"`
 	DisabledSrc   string  `json:"disabled_source"`
 	InFlight      int     `json:"in_flight"`
 	InPool        bool    `json:"in_pool"`
@@ -252,10 +253,10 @@ func (c *client) cmdAccounts(asJSON bool) error {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return err
 	}
-	fmt.Printf("账号 %d 个（健康 %d / 冷却 %d / 禁用 %d）  目录 %s\n\n",
-		resp.Total, resp.Counts["healthy"], resp.Counts["cooling"], resp.Counts["disabled"], resp.AuthDir)
+	fmt.Printf("账号 %d 个（可用 %d / 冷却 %d / 禁用 %d / 凭证失效 %d）  目录 %s\n\n",
+		resp.Total, resp.Counts["healthy"], resp.Counts["cooling"], resp.Counts["disabled"], resp.Counts["token_invalid"], resp.AuthDir)
 	fmt.Printf("%-12s %-14s %-7s %8s %6s %-12s %-6s %s\n",
-		"UID", "昵称", "版本", "积分", "在途", "状态", "权重", "凭证")
+		"UID", "昵称", "服务区", "积分", "在途", "状态", "权重", "凭证")
 	for _, a := range resp.Accounts {
 		fmt.Printf("%-12s %-14s %-7s %8d %6d %-12s %-6s %s\n",
 			a.UID, truncate(a.Nickname, 14), a.Realm, a.Credits, a.InFlight,
@@ -270,6 +271,8 @@ func statusLabel(a accountRow) string {
 		return "手动禁用"
 	case a.Disabled:
 		return "系统禁用"
+	case a.TokenInvalid:
+		return "凭证失效"
 	case a.Cooling:
 		return fmt.Sprintf("冷却 %ds", a.CoolRemaining)
 	case !a.InPool:

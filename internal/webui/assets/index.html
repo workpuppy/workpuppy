@@ -235,55 +235,66 @@
             <span class="small text-body-secondary" id="overviewUpdated">等待首次刷新…</span>
           </div>
           <div class="row g-3 mb-3">
-            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
+            <div class="col-6 col-lg-3"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
-                  <div class="text-body-secondary small">账号总数</div>
+                  <div class="text-body-secondary small" title="池内已加载的账号数；「账号」页还会列出仅存在于 auth 文件、未进池的号">账号总数</div>
                   <div class="fs-3 fw-semibold" id="kpiTotal">–</div>
                 </div>
                 <span class="wp-kpi-ico text-primary"><svg class="wp-ico" aria-hidden="true"><use href="#ti-users"/></svg></span>
               </div>
             </div></div></div>
-            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
+            <div class="col-6 col-lg-3"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
-                  <div class="text-body-secondary small">可用账号</div>
+                  <div class="text-body-secondary small" title="可参与选号：未禁用、未休养、未冷却、凭证有效（在途是否占满见右侧卡片）">可用账号</div>
                   <div class="fs-3 fw-semibold text-success" id="kpiHealthy">–</div>
                 </div>
                 <span class="wp-kpi-ico text-success"><svg class="wp-ico" aria-hidden="true"><use href="#ti-circle-check"/></svg></span>
               </div>
             </div></div></div>
-            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
+            <div class="col-6 col-lg-3"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
-                  <div class="text-body-secondary small">冷却中账号</div>
+                  <div class="text-body-secondary small" title="限流/熔断/连败降权/刷新风控暂停中，冷却到期自动恢复">冷却中账号</div>
                   <div class="fs-3 fw-semibold text-warning" id="kpiCooling">–</div>
                 </div>
                 <span class="wp-kpi-ico text-warning"><svg class="wp-ico" aria-hidden="true"><use href="#ti-clock"/></svg></span>
               </div>
             </div></div></div>
-            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
+            <div class="col-6 col-lg-3"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
-                  <div class="text-body-secondary small">已禁用账号</div>
+                  <div class="text-body-secondary small" title="仅统计禁用位（手动禁用 / 系统禁用）。凭证失效单独一张卡，两者解除动作不同">已禁用账号</div>
                   <div class="fs-3 fw-semibold text-danger" id="kpiDisabled">–</div>
                 </div>
                 <span class="wp-kpi-ico text-danger"><svg class="wp-ico" aria-hidden="true"><use href="#ti-ban"/></svg></span>
               </div>
             </div></div></div>
-            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
+          </div>
+          <div class="row g-3 mb-3">
+            <div class="col-6 col-lg-4"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
-                  <div class="text-body-secondary small">在途占满</div>
+                  <div class="text-body-secondary small" title="上游已拒绝过这份凭证（401/12153），已移出选号；只能靠重新扫码/接码换凭证恢复">凭证失效</div>
+                  <div class="fs-3 fw-semibold text-danger" id="kpiTokenInvalid">–</div>
+                </div>
+                <span class="wp-kpi-ico text-danger"><svg class="wp-ico" aria-hidden="true"><use href="#ti-alert-triangle"/></svg></span>
+              </div>
+            </div></div></div>
+            <div class="col-6 col-lg-4"><div class="card h-100 wp-kpi"><div class="card-body">
+              <div class="d-flex align-items-start justify-content-between">
+                <div>
+                  <div class="text-body-secondary small" title="这些号本身可用，但当前在途请求已占满名额（不是请求数）">在途已满的账号</div>
                   <div class="fs-3 fw-semibold" id="kpiInFlight">–</div>
                 </div>
                 <span class="wp-kpi-ico text-secondary"><svg class="wp-ico" aria-hidden="true"><use href="#ti-activity"/></svg></span>
               </div>
             </div></div></div>
-            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
+            <div class="col-6 col-lg-4"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
-                  <div class="text-body-secondary small">粘性会话</div>
+                  <div class="text-body-secondary small" title="当前「会话 → 账号」的粘性绑定数量，不是会话总数">粘性绑定</div>
                   <div class="fs-3 fw-semibold" id="kpiSticky">–</div>
                 </div>
                 <span class="wp-kpi-ico text-secondary"><svg class="wp-ico" aria-hidden="true"><use href="#ti-link"/></svg></span>
@@ -393,8 +404,8 @@
               <table class="table table-sm table-hover table-vcenter card-table align-middle mb-0">
                 <thead>
                   <tr>
-                    <th>昵称</th><th>UID</th><th>版本</th><th>状态</th>
-                    <th class="text-start">积分</th><th class="text-start" title="当前正在处理的请求数（并发占用），不是历史请求量">在途</th>
+                    <th>昵称</th><th>UID</th><th>服务区</th><th>状态</th>
+                    <th class="text-start" title="缓存值：最近一次签到 / 刷新余额回填的余额，最多滞后 30 分钟，不是实时余额">积分（缓存）</th><th class="text-start" title="当前正在处理的请求数（并发占用），不是历史请求量">在途</th>
                     <th>凭证</th><th>线路/权重</th><th class="text-start">操作</th>
                   </tr>
                 </thead>
@@ -422,7 +433,7 @@
               <table class="table table-sm table-hover table-vcenter card-table align-middle mb-0">
                 <thead>
                   <tr>
-                    <th>名称</th><th>版本</th><th>Key</th><th>可调用账号</th><th>可用模型</th>
+                    <th>名称</th><th>服务区</th><th>Key</th><th>可调用账号</th><th>可用模型</th>
                     <th>状态</th><th>更新时间</th><th class="text-start">操作</th>
                   </tr>
                 </thead>
@@ -453,7 +464,7 @@
             <div class="table-responsive">
               <table class="table table-sm table-hover table-vcenter card-table align-middle mb-0">
                 <thead>
-                  <tr><th>模型</th><th>描述</th><th class="text-start">上下文</th><th class="text-start">最大输出</th><th>思考档位</th><th>积分倍率</th><th>能力</th></tr>
+                  <tr><th>模型</th><th>描述</th><th class="text-start">上下文</th><th class="text-start">最大输出</th><th>思考档位</th><th title="上游声明的计费倍率原文（如 x0.05），不是网关自己算的">计费倍率（上游）</th><th>能力</th></tr>
                 </thead>
                 <tbody id="modelsBody">
                   <tr><td colspan="7" class="text-center text-body-secondary py-4">加载中…</td></tr>
@@ -525,7 +536,7 @@
                 <div class="card-header"><h3 class="card-title">扫码添加账号</h3></div>
                 <div class="card-body">
                   <div class="mb-3">
-                    <label class="form-label" for="addRealm">版本</label>
+                    <label class="form-label" for="addRealm">服务区</label>
                     <select class="form-select form-select-sm" id="addRealm">
                       <option value="cn">国内</option>
                       <option value="global">国际</option>
@@ -687,7 +698,7 @@
             <input class="form-control form-control-sm" id="akName" maxlength="64" placeholder="如：团队 A / 个人工具">
           </div>
           <div class="col-md-3">
-            <label class="form-label" for="akRealm">版本</label>
+            <label class="form-label" for="akRealm">服务区</label>
             <select class="form-select form-select-sm" id="akRealm">
               <option value="cn">国内</option>
               <option value="global">国际</option>

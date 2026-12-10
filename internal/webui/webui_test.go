@@ -577,7 +577,7 @@ func TestAccessMappingWiring(t *testing.T) {
 		`id="btnRegenerateAccessKey"`, `id="akSelectionHint"`,
 		`id="btnClearAccessAccounts"`, `id="btnClearAccessModels"`,
 		`id="akRealm"`, `<option value="cn">国内</option>`, `<option value="global">国际</option>`,
-		`<th>版本</th>`,
+		`<th>服务区</th>`,
 		// Key 规则：sk- + 32–61 位字母数字，编辑总长 ≤64。
 		`maxlength="64"`, `sk-`,
 	} {
@@ -677,7 +677,7 @@ func TestOverviewWording(t *testing.T) {
 	Handler().ServeHTTP(idx, httptest.NewRequest(http.MethodGet, "/", nil))
 	html := idx.Body.String()
 	for _, want := range []string{
-		"账号总数", "可用账号", "冷却中账号", "已禁用账号", "在途占满", "粘性会话",
+		"账号总数", "可用账号", "冷却中账号", "已禁用账号", "凭证失效", "在途已满的账号", "粘性绑定",
 		"总积分", "今日获得", "今日核销(消耗+过期&amp;校正)", "今日净变化",
 	} {
 		if !strings.Contains(html, want) {
@@ -754,7 +754,7 @@ func TestPlaygroundAccountPickerWiring(t *testing.T) {
 	}
 }
 
-// 账号页的「凭证被拒 N/阈值」徽章。
+// 账号页的「上游拒签 N/阈值」徽章。
 //
 // 背景：401（网关拦截页）与 12153 都要连续 session_dead_threshold 次才自动禁用，
 // 中间那段「已被上游拒了但还没死」的空窗此前在界面上看不见——响应说凭证被拒、
@@ -765,9 +765,9 @@ func TestAccountsCredentialFailBadgeWiring(t *testing.T) {
 	body := js.Body.String()
 	for _, want := range []string{
 		"function credentialFailBadge(", "credentialFailBadge(a)",
-		"凭证被拒 ", "auth_fails", "auth_fail_threshold",
+		"上游拒签 ", "auth_fails", "auth_fail_threshold",
 		// 凭证失效（懒判定）的徽章与说明：上游一次 401/12153 就该出「凭证失效」，
-		// 并且与「凭证被拒 N/阈值」互斥（已判失效时不再显示进度，避免自相矛盾）。
+		// 并且与「上游拒签 N/阈值」互斥（已判失效时不再显示进度，避免自相矛盾）。
 		"a.token_invalid", "凭证失效", "token_invalid_reason",
 		// 明细行「共 N 个 · …」里单列失效数（与禁用分开：重登 vs 启用）。
 		"凭证失效 ' + invalid",
@@ -775,12 +775,50 @@ func TestAccountsCredentialFailBadgeWiring(t *testing.T) {
 		"statusBadge(a),", "credentialFailBadge(a),",
 	} {
 		if !strings.Contains(body, want) {
-			t.Errorf("app.js 缺少 %q（凭证被拒进度徽章）", want)
+			t.Errorf("app.js 缺少 %q（上游拒签进度徽章）", want)
 		}
 	}
 	css := httptest.NewRecorder()
 	Handler().ServeHTTP(css, httptest.NewRequest(http.MethodGet, "/assets/app.css", nil))
 	if !strings.Contains(css.Body.String(), ".badge.text-bg-danger-subtle") {
 		t.Error("app.css 缺少 .badge.text-bg-danger-subtle（Bootstrap 5.3 没有这套工具类）")
+	}
+}
+
+// 歧义文案修正的回归锚点（2026-12 一轮措辞审查）。
+//
+// 每一条都对应过一次误读：
+//   - 积分账本括号曾被读成"账号总数/接入 key 数"，实际是"今天有记账的上游账号数"；
+//   - 「已禁用账号」口径曾把"凭证失效"混进去（数字与账号页对不上）；
+//   - 「在途占满」「粘性会话」曾被读成请求数/会话总数；
+//   - 「版本」(cn/global) 曾被读成软件版本；
+//   - 「健康」「可用账号」同义不同名；
+//   - 账号页「积分」曾被当成实时余额；模型页「积分倍率」不知是谁的；
+//   - 「凭证被拒 N/3」没说清主语（上游）与语义（连续次数/阈值）。
+func TestWordingClarity(t *testing.T) {
+	idx := httptest.NewRecorder()
+	Handler().ServeHTTP(idx, httptest.NewRequest(http.MethodGet, "/", nil))
+	html := idx.Body.String()
+	for _, want := range []string{
+		"凭证失效", "在途已满的账号", "粘性绑定",
+		"积分（缓存）", "计费倍率（上游）", "服务区",
+		`id="kpiTokenInvalid"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("入口页缺少 %q（歧义文案修正）", want)
+		}
+	}
+
+	js := httptest.NewRecorder()
+	Handler().ServeHTTP(js, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	body := js.Body.String()
+	for _, want := range []string{
+		"今日有记账的账号 ", "池内共 ",
+		"上游拒签 ", "可用 ' + (counts.healthy",
+		"setText('#kpiTokenInvalid'",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("app.js 缺少 %q（歧义文案修正）", want)
+		}
 	}
 }

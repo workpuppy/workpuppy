@@ -637,17 +637,25 @@ func (p *Pool) CountsDetailedForRealmScoped(realm string, scope Scope) (total, h
 // countsDetailedForRealmScoped 是几个 Counts 变体共用的遍历实现；realm=="" 不加
 // 域谓词，scope=nil 不限范围（两者均为现状语义）。
 //
-// 五元组契约保持不变（/status 与 CLI 依赖）：凭证失效并入 disabled 桶 ——
-// 两者对「这个池子还能接多少」是同一件事。要看拆分走 CountsWithTokenInvalid。
+// 五元组**不包含**「凭证失效」：disabled 只统计真正的禁用位（手动/系统），失效号
+// 单独由 CountsWithTokenInvalid* 的第六个返回值给出。为什么不再并进 disabled：
+// 两者对运维是两个动作（启用 vs 重登），混在一个数字里会让「已禁用账号」名不副实
+// （账号页那条号明明显示"凭证失效"却没被禁用）。需要"不可用总数"的调用方自行相加。
 func (p *Pool) countsDetailedForRealmScoped(realm string, scope Scope) (total, healthy, cooling, disabled, inFlightFull int) {
 	b := p.countsBreakdownForRealmScoped(realm, scope)
-	return b.total, b.healthy, b.cooling, b.disabled + b.tokenInvalid, b.inFlightFull
+	return b.total, b.healthy, b.cooling, b.disabled, b.inFlightFull
 }
 
-// CountsWithTokenInvalid 六桶计数（管理面账号页专用）：把「凭证失效」从 disabled
-// 里拆出来，运维才知道该重登（失效）还是该点启用（禁用）。
+// CountsWithTokenInvalid 六桶计数（管理面账号页/概览专用）：把「凭证失效」单独报出，
+// 运维才知道该重登（失效）还是该点启用（禁用）。
 func (p *Pool) CountsWithTokenInvalid() (total, healthy, cooling, disabled, tokenInvalid, inFlightFull int) {
-	b := p.countsBreakdownForRealmScoped("", nil)
+	return p.CountsWithTokenInvalidForRealmScoped("", nil)
+}
+
+// CountsWithTokenInvalidForRealmScoped 同 CountsWithTokenInvalid，但只统计指定 realm
+// 与 scope 范围内的账号（/status 与概览按 key 的版本/账号范围收缩时必须同口径）。
+func (p *Pool) CountsWithTokenInvalidForRealmScoped(realm string, scope Scope) (total, healthy, cooling, disabled, tokenInvalid, inFlightFull int) {
+	b := p.countsBreakdownForRealmScoped(realm, scope)
 	return b.total, b.healthy, b.cooling, b.disabled, b.tokenInvalid, b.inFlightFull
 }
 

@@ -76,14 +76,15 @@ func TestMarkTokenInvalidRemovesFromSelection(t *testing.T) {
 		t.Fatal("凭证失效账号不应被按 uid 选中")
 	}
 
-	// 计数：六桶把「失效」与「禁用」分开，五元组仍闭合（失效并入 disabled）。
+	// 计数：六桶把「失效」与「禁用」分开；五元组的 disabled **只含真正的禁用位**
+	//（失效单列在 CountsWithTokenInvalid 的第六个返回值里）。
 	total, healthy, _, _, invalid, _ := p.CountsWithTokenInvalid()
 	if total != 2 || healthy != 1 || invalid != 1 {
 		t.Fatalf("CountsWithTokenInvalid = total%d healthy%d invalid%d want 2/1/1", total, healthy, invalid)
 	}
 	total5, healthy5, cooling5, disabled5, _ := p.CountsDetailed()
-	if total5 != 2 || healthy5 != 1 || cooling5 != 0 || disabled5 != 1 {
-		t.Fatalf("CountsDetailed = %d/%d/%d/%d want 2/1/0/1（失效并入 disabled 桶）",
+	if total5 != 2 || healthy5 != 1 || cooling5 != 0 || disabled5 != 0 {
+		t.Fatalf("CountsDetailed = %d/%d/%d/%d want 2/1/0/0（失效不计入 disabled）",
 			total5, healthy5, cooling5, disabled5)
 	}
 }

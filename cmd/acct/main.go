@@ -49,6 +49,9 @@ type accountStatus struct {
 	DisabledReason string `json:"disabled_reason"`
 	DisabledSource string `json:"disabled_source"`
 	Cooling        bool   `json:"cooling"`
+	// TokenInvalid 凭证失效（内存 + auth 文件标记）：上游拒绝过这份凭证，已移出选号。
+	// 列出时必须显示，否则它会被当成「正常」——启用救不了，只能重扫换凭证。
+	TokenInvalid bool `json:"token_invalid"`
 }
 
 type adminState struct {
@@ -268,6 +271,9 @@ func stateLabel(a accountStatus) string {
 	}
 	if a.Cooling {
 		parts = append(parts, "冷却中")
+	}
+	if a.TokenInvalid {
+		parts = append(parts, "凭证失效(需重扫)")
 	}
 	if len(parts) == 0 {
 		return "正常"

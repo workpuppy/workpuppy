@@ -312,6 +312,9 @@ function applyOverview(d, opts = {}) {
   setText('#kpiHealthy', fmtNum(s.healthy));
   setText('#kpiCooling', fmtNum(s.cooling));
   setText('#kpiDisabled', fmtNum(s.disabled));
+  // 凭证失效单独一卡：它和禁用是两个解除动作（重登换凭证 vs 启用），混在一个数里
+  // 会让「已禁用账号」名不副实（那条号明明显示"凭证失效"，却没被禁用）。
+  setText('#kpiTokenInvalid', fmtNum(s.token_invalid));
   setText('#kpiInFlight', fmtNum(s.in_flight_full));
   setText('#kpiSticky', fmtNum(s.sticky_sessions));
   // 总积分 = 池内各账号余额之和（与账号页同源）；曲线"今天"的点也用它。
@@ -322,17 +325,22 @@ function applyOverview(d, opts = {}) {
     state.overviewRaw = raw;
     setText('#statusRaw', raw);
   }
-  if (d.credits) applyCredits(d.credits, opts);
+  if (d.credits) applyCredits(d.credits, opts, s.total);
 }
 
-function applyCredits(c, opts = {}) {
+function applyCredits(c, opts = {}, poolTotal = null) {
   state.creditDaily = c; // 缓存给「单账号曲线」弹窗复用
   const t = c.totals || {};
+  // 括号里的数字是「今天账本里有记录的账号数」——账本按上游账号 uid 记账，没有
+  // 接入 key 维度；也不是账号总数（池里可能 19 个，今天只有 1 个动过）。所以三个
+  // 信息都要给全，否则会被读成"账号总数/接入的号数"。
+  const ledgerAccounts = Object.keys(c.accounts || {}).length;
+  const poolPart = Number.isFinite(poolTotal) && poolTotal !== null ? ' / 池内共 ' + fmtNum(poolTotal) + ' 个' : '';
   setText('#creditToday',
     c.today + '：获得 ' + fmtNum(t.earned || 0) +
     ' / 核销（消耗 ' + fmtNum(t.spent || 0) + ' + 过期&校正 ' + fmtNum(t.adjust || 0) + '）' +
     ' / 净 ' + fmtNum(t.net || 0) +
-    '　（账号 ' + Object.keys(c.accounts || {}).length + ' 个）');
+    '　（今日有记账的账号 ' + fmtNum(ledgerAccounts) + ' 个' + poolPart + '）');
   setText('#kpiEarned', fmtNum(t.earned || 0));
   setText('#kpiSpent', fmtNum(t.spent || 0));
   setText('#kpiAdjust', fmtNum(t.adjust || 0));
@@ -833,7 +841,7 @@ function credentialFailBadge(a) {
   const th = Number(a.auth_fail_threshold || 0);
   return el('span', {
     class: 'badge text-bg-danger-subtle status-badge',
-    text: '凭证被拒 ' + fails + '/' + (th > 0 ? th : '?'),
+    text: '上游拒签 ' + fails + '/' + (th > 0 ? th : '?'),
     title: '上游已连续 ' + fails + ' 次拒绝该凭证（401 / 12153）；' +
       (th > 0 ? '达到 ' + th + ' 次将自动禁用。' : '') +
       '持续出现通常需要重新扫码或接码；成功刷新或聊天成功会清零计数。',
@@ -932,7 +940,7 @@ async function loadAccounts() {
     // 重新扫码换凭证恢复，后者靠「启用」。混在一列会让人误以为启用一下就能好。
     const invalid = Number(counts.token_invalid || 0);
     $('#accountsHint').textContent =
-      '共 ' + state.accounts.length + ' 个 · 健康 ' + (counts.healthy || 0) +
+      '共 ' + state.accounts.length + ' 个 · 可用 ' + (counts.healthy || 0) +
       ' · 冷却 ' + (counts.cooling || 0) + ' · 禁用 ' + (counts.disabled || 0) +
       (invalid > 0 ? ' · 凭证失效 ' + invalid : '') +
       ' · 目录 ' + (data.auth_dir || '–');
@@ -980,7 +988,7 @@ async function loadAccounts() {
         ])]),
         el('td', { class: 'font-monospace small', text: a.uid }),
         el('td', { text: realmText(a.realm) }),
-        // 顺序固定：在线状态 → 凭证被拒进度 → 签到状态 → 领养（猫）状态。
+        // 顺序固定：在线状态 → 上游拒签进度 → 签到状态 → 领养（猫）状态。
         el('td', {}, [el('div', { class: 'badge-row' }, [
           statusBadge(a),
           credentialFailBadge(a),
@@ -1100,7 +1108,7 @@ async function loadAccessKeys() {
   }
 }
 
-// realmText/modelRealm/accountRealm 三个小工具把「版本」口径收在一处：
+// realmText/modelRealm/accountRealm 三个小工具把「服务区」口径收在一处：
 // 裸模型名 = cn；账号缺 realm 也按 cn（与后端 SplitModel / auth.Realm 一致）。
 // 界面统一显示「国内 / 国际」文字（emoji 在 Windows 字体下对齐/观感差，已弃用）。
 function realmText(realm) {
@@ -1122,7 +1130,7 @@ function accountRealm(uid) {
   return a ? (a.realm || 'cn') : '';
 }
 
-// pruneAccessDraftForRealm 去掉不属于当前版本的已选项；账号目录未加载时保留
+// pruneAccessDraftForRealm 去掉不属于当前服务区的已选项；账号目录未加载时保留
 // （否则会把尚未拉到的 uid 误删），模型总能按前缀判断。
 function pruneAccessDraftForRealm(d) {
   if (!d) return;
@@ -1347,7 +1355,7 @@ function renderAccessPickers() {
   const realm = d.realm || 'cn';
   const accAll = state.accessAccounts.filter((a) => (a.realm || 'cn') === realm);
   const modAll = state.accessModels.filter((m) => modelRealm(m.id) === realm);
-  // 过滤框留空 = 展示该版本全部备选项；placeholder 带总数。
+  // 过滤框留空 = 展示该服务区全部备选项；placeholder 带总数。
   $('#akAccountFilter').placeholder =
     '过滤昵称 / UID（' + realmText(realm) + ' 共 ' + accAll.length + ' 个）';
   $('#akModelFilter').placeholder =
@@ -1365,7 +1373,7 @@ function renderAccessPickers() {
     ));
   $('#akAccountList').replaceChildren(...(accRows.length ? accRows : [el('div', {
     class: 'small text-body-secondary py-2',
-    text: '该版本暂无账号（先到「账号」页加号）',
+    text: '该服务区暂无账号（先到「账号」页加号）',
   })]));
 
   const modKw = ($('#akModelFilter').value || '').trim().toLowerCase();
@@ -1379,7 +1387,7 @@ function renderAccessPickers() {
     ));
   $('#akModelList').replaceChildren(...(modRows.length ? modRows : [el('div', {
     class: 'small text-body-secondary py-2',
-    text: '该版本暂无可用模型（先到「模型」页刷新清单）',
+    text: '该服务区暂无可用模型（先到「模型」页刷新清单）',
   })]));
 
   syncAccessPickerDisabled();
@@ -1521,7 +1529,7 @@ async function saveAccessKey() {
     }
     if (d.id && !confirm('修改 Key 后旧 key 立即失效，下游必须换成新 key。继续？')) return;
   }
-  // 版本以当前下拉框为准；保存前再按版本清理一次越界选择（防切版本后残留）。
+  // 服务区以当前下拉框为准；保存前再按服务区清理一次越界选择（防切换后残留）。
   d.realm = $('#akRealm').value || d.realm || 'cn';
   pruneAccessDraftForRealm(d);
   const body = {
@@ -2669,7 +2677,7 @@ function bind() {
       if (!d) return;
       const next = $('#akRealm').value === 'global' ? 'global' : 'cn';
       if (next === d.realm) return;
-      // 切版本 = 换一套候选：清空逐项与「全部」标记，避免 cn 的选择残留到 global。
+      // 切服务区 = 换一套候选：清空逐项与「全部」标记，避免 cn 的选择残留到 global。
       d.realm = next;
       d.accounts.clear();
       d.models.clear();
