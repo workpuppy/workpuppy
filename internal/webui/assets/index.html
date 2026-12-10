@@ -235,7 +235,7 @@
             <span class="small text-body-secondary" id="overviewUpdated">等待首次刷新…</span>
           </div>
           <div class="row g-3 mb-3">
-            <div class="col-6 col-lg-3"><div class="card h-100 wp-kpi"><div class="card-body">
+            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
                   <div class="text-body-secondary small" title="池内已加载的账号数；「账号」页还会列出仅存在于 auth 文件、未进池的号">账号总数</div>
@@ -244,7 +244,7 @@
                 <span class="wp-kpi-ico text-primary"><svg class="wp-ico" aria-hidden="true"><use href="#ti-users"/></svg></span>
               </div>
             </div></div></div>
-            <div class="col-6 col-lg-3"><div class="card h-100 wp-kpi"><div class="card-body">
+            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
                   <div class="text-body-secondary small" title="可参与选号：未禁用、未休养、未冷却、凭证有效（在途是否占满见右侧卡片）">可用账号</div>
@@ -253,7 +253,7 @@
                 <span class="wp-kpi-ico text-success"><svg class="wp-ico" aria-hidden="true"><use href="#ti-circle-check"/></svg></span>
               </div>
             </div></div></div>
-            <div class="col-6 col-lg-3"><div class="card h-100 wp-kpi"><div class="card-body">
+            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
                   <div class="text-body-secondary small" title="限流/熔断/连败降权/刷新风控暂停中，冷却到期自动恢复">冷却中账号</div>
@@ -262,27 +262,16 @@
                 <span class="wp-kpi-ico text-warning"><svg class="wp-ico" aria-hidden="true"><use href="#ti-clock"/></svg></span>
               </div>
             </div></div></div>
-            <div class="col-6 col-lg-3"><div class="card h-100 wp-kpi"><div class="card-body">
+            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
-                  <div class="text-body-secondary small" title="仅统计禁用位（手动禁用 / 系统禁用）。凭证失效单独一张卡，两者解除动作不同">已禁用账号</div>
-                  <div class="fs-3 fw-semibold text-danger" id="kpiDisabled">–</div>
-                </div>
-                <span class="wp-kpi-ico text-danger"><svg class="wp-ico" aria-hidden="true"><use href="#ti-ban"/></svg></span>
-              </div>
-            </div></div></div>
-          </div>
-          <div class="row g-3 mb-3">
-            <div class="col-6 col-lg-4"><div class="card h-100 wp-kpi"><div class="card-body">
-              <div class="d-flex align-items-start justify-content-between">
-                <div>
-                  <div class="text-body-secondary small" title="上游已拒绝过这份凭证（401/12153），已移出选号；只能靠重新扫码/接码换凭证恢复">凭证失效</div>
+                  <div class="text-body-secondary small" title="上游已拒绝过这份凭证（401/12153），已移出选号；只能靠重新扫码/接码换凭证恢复">凭证失效账号</div>
                   <div class="fs-3 fw-semibold text-danger" id="kpiTokenInvalid">–</div>
                 </div>
                 <span class="wp-kpi-ico text-danger"><svg class="wp-ico" aria-hidden="true"><use href="#ti-alert-triangle"/></svg></span>
               </div>
             </div></div></div>
-            <div class="col-6 col-lg-4"><div class="card h-100 wp-kpi"><div class="card-body">
+            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
                   <div class="text-body-secondary small" title="这些号本身可用，但当前在途请求已占满名额（不是请求数）">在途已满的账号</div>
@@ -291,7 +280,7 @@
                 <span class="wp-kpi-ico text-secondary"><svg class="wp-ico" aria-hidden="true"><use href="#ti-activity"/></svg></span>
               </div>
             </div></div></div>
-            <div class="col-6 col-lg-4"><div class="card h-100 wp-kpi"><div class="card-body">
+            <div class="col-6 col-lg-2"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
                   <div class="text-body-secondary small" title="当前「会话 → 账号」的粘性绑定数量，不是会话总数">粘性绑定</div>
@@ -367,22 +356,6 @@
                 <strong>获得 / 核销（消耗+过期&amp;校正）</strong>=当天各账号之和。区间内没有记录的日期一律按 0 画。
                 三条线各自独立、共用一根对数刻度轴（log10(v+1000)，0–100 约占 1–2%；轴上限按数据自动取刻度）：0 就落在 0 轴上，不会被别的线抬高；刻度与 tooltip 仍是原始积分。
                 点「账号」页每行第一列的昵称可看单号同口径曲线。
-              </div>
-            </div>
-          </div>
-          <!-- 网关状态默认折叠：它是排障用的原始 JSON，日常看的是上面几个卡片。 -->
-          <div class="card mt-3">
-            <div class="card-header d-flex justify-content-between align-items-center">
-              <button class="btn btn-link p-0 text-decoration-none text-body fw-semibold" type="button"
-                      data-bs-toggle="collapse" data-bs-target="#statusRawWrap" aria-expanded="false"
-                      aria-controls="statusRawWrap">网关状态 <span class="small text-body-secondary">（点击展开）</span></button>
-              <button class="btn btn-sm btn-outline-secondary" id="btnRefreshStatus">
-                <svg class="wp-ico" aria-hidden="true"><use href="#ti-refresh"/></svg>刷新
-              </button>
-            </div>
-            <div class="collapse" id="statusRawWrap">
-              <div class="card-body pt-0">
-                <pre class="mb-0 small" id="statusRaw">（加载中…）</pre>
               </div>
             </div>
           </div>

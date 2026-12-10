@@ -32,11 +32,10 @@ const state = {
   chartUID: '',      // 积分曲线弹窗当前账号
   chartDays: 7,      // 积分曲线区间（7 / 15 / 30，默认 7）
 
-  // 概览轮询（5s）：timer 只在概览视图存在；in-flight 防叠加；raw 用于比对
-  // 避免每轮都重写整段 JSON；chartSig/DrawnAt 控制曲线的重画频率。
+  // 概览轮询（5s）：timer 只在概览视图存在；in-flight 防叠加；
+  // chartSig/DrawnAt 控制曲线的重画频率。
   overviewTimer: null,
   overviewInFlight: false,
-  overviewRaw: '',
   overviewChartSig: '',
   overviewChartDrawnAt: 0,
   overviewDays: 7,   // 概览「积分日账本」曲线区间（7 / 15 / 30，默认 7）
@@ -300,7 +299,6 @@ async function refreshOverview(opts = {}) {
     setText('#overviewUpdated', '更新于 ' + stamp + ' · 每 5 秒自动刷新');
   } catch (e) {
     setText('#overviewChartHint', String(e.message || e));
-    setText('#statusRaw', String(e.message || e));
   } finally {
     state.overviewInFlight = false;
   }
@@ -311,20 +309,14 @@ function applyOverview(d, opts = {}) {
   setText('#kpiTotal', fmtNum(s.total));
   setText('#kpiHealthy', fmtNum(s.healthy));
   setText('#kpiCooling', fmtNum(s.cooling));
-  setText('#kpiDisabled', fmtNum(s.disabled));
-  // 凭证失效单独一卡：它和禁用是两个解除动作（重登换凭证 vs 启用），混在一个数里
-  // 会让「已禁用账号」名不副实（那条号明明显示"凭证失效"，却没被禁用）。
+  // 凭证失效单列（与禁用是两个解除动作：重登换凭证 vs 启用），概览不再展示禁用数
+  //（要看禁用号去「账号」页，那里有状态徽章与启用按钮）。
   setText('#kpiTokenInvalid', fmtNum(s.token_invalid));
   setText('#kpiInFlight', fmtNum(s.in_flight_full));
   setText('#kpiSticky', fmtNum(s.sticky_sessions));
   // 总积分 = 池内各账号余额之和（与账号页同源）；曲线"今天"的点也用它。
   state.totalCredits = (s.accounts || []).reduce((acc, a) => acc + Number(a.credits || 0), 0);
   setText('#kpiCredits', fmtNum(state.totalCredits));
-  const raw = JSON.stringify(s, null, 2);
-  if (raw !== state.overviewRaw) {
-    state.overviewRaw = raw;
-    setText('#statusRaw', raw);
-  }
   if (d.credits) applyCredits(d.credits, opts, s.total);
 }
 
@@ -2656,7 +2648,6 @@ function bind() {
   if (chartModal) chartModal.addEventListener('shown.bs.modal', () => resizeCharts());
   observeChartHosts();
 
-  $('#btnRefreshStatus').addEventListener('click', () => refreshOverview());
   $('#btnRefreshAccounts').addEventListener('click', loadAccounts);
   $('#btnCheckinAll').addEventListener('click', checkinAll);
   $('#btnRefreshModels').addEventListener('click', () => loadModels(true));

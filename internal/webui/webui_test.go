@@ -288,21 +288,20 @@ func TestAccountCreditChartWiring(t *testing.T) {
 			t.Errorf("入口页缺少 %s（积分曲线弹窗/区间按钮）", want)
 		}
 	}
-	// 概览：整池积分曲线（原日账本表格已改为折线图）+ 4 个总计卡片 + 网关状态默认折叠。
+	// 概览：整池积分曲线（原日账本表格已改为折线图）+ 4 个总计卡片。
 	for _, want := range []string{
 		`id="kpiCredits"`, `id="kpiEarned"`, `id="kpiSpent"`, `id="kpiAdjust"`, `id="kpiNet"`,
 		`id="overviewChart"`, `id="overviewRange"`,
-		`data-bs-target="#statusRawWrap"`, `id="statusRawWrap"`,
 	} {
 		if !strings.Contains(html, want) {
-			t.Errorf("入口页缺少 %s（积分总计卡片/概览曲线/网关状态折叠）", want)
+			t.Errorf("入口页缺少 %s（积分总计卡片/概览曲线）", want)
 		}
 	}
-	// 顺序：积分日账本在网关状态上方。
-	creditAt := strings.Index(html, `id="creditCard"`)
-	statusAt := strings.Index(html, `id="statusRawWrap"`)
-	if creditAt < 0 || statusAt < 0 || creditAt > statusAt {
-		t.Fatalf("积分日账本应在网关状态上方（credit=%d, status=%d）", creditAt, statusAt)
+	// 底部「网关状态」原始 JSON 面板已移除（日常不需要，排障看 /admin/status 或日志）。
+	for _, gone := range []string{`id="statusRaw"`, `id="statusRawWrap"`, `id="btnRefreshStatus"`, "网关状态", `id="kpiDisabled"`, "已禁用账号"} {
+		if strings.Contains(html, gone) {
+			t.Errorf("概览页不应再出现 %s（网关状态面板已移除）", gone)
+		}
 	}
 	// ECharts 自托管（CSP 只允许 self，不能引 CDN），且必须在 app.js 之前加载。
 	ecAt := strings.Index(html, "/assets/echarts.min.js")
@@ -331,10 +330,6 @@ func TestAccountCreditChartWiring(t *testing.T) {
 		if strings.Contains(html, bad) {
 			t.Errorf("账号/模型表不应再有右对齐表头：%s", bad)
 		}
-	}
-	// 折叠容器默认不带 show（= 收起）。
-	if strings.Contains(html, `id="statusRawWrap" class="collapse show"`) {
-		t.Error("网关状态默认应折叠（collapse 不能带 show）")
 	}
 
 	js := httptest.NewRecorder()
@@ -677,7 +672,7 @@ func TestOverviewWording(t *testing.T) {
 	Handler().ServeHTTP(idx, httptest.NewRequest(http.MethodGet, "/", nil))
 	html := idx.Body.String()
 	for _, want := range []string{
-		"账号总数", "可用账号", "冷却中账号", "已禁用账号", "凭证失效", "在途已满的账号", "粘性绑定",
+		"账号总数", "可用账号", "冷却中账号", "凭证失效账号", "在途已满的账号", "粘性绑定",
 		"总积分", "今日获得", "今日核销(消耗+过期&amp;校正)", "今日净变化",
 	} {
 		if !strings.Contains(html, want) {
