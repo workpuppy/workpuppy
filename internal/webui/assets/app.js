@@ -973,10 +973,12 @@ async function loadAccounts() {
         actionBtn('删除', 'danger', a.uid, 'delete'),
 
       ]);
+      // 「凭证失效」已经由状态列的红色徽章表达，昵称前不再重复挂 ⚠️（冗余）；
+      // 其它 token 警告（缺失/过期/拒签进度）没有独立徽章，仍保留。
+      const showWarnIcon = a.token_warning && !a.token_invalid;
       return el('tr', {}, [
         // 第一列（昵称）可点：打开该账号的近 7/15/30 天积分曲线弹窗。
         // 没有昵称时按钮显示「–」，仍可点（data-chart-uid 带的是真 uid）。
-        // token 缺失/过期时昵称前加 ⚠️，悬停说明需要重新扫码/接码。
         el('td', {}, [el('button', {
           class: 'btn btn-link btn-sm p-0',
           title: a.token_warning
@@ -984,7 +986,7 @@ async function loadAccounts() {
             : '点击查看近 7 / 15 / 30 天积分曲线',
           attrs: { type: 'button', 'data-chart-uid': a.uid },
         }, [
-          a.token_warning
+          showWarnIcon
             ? el('span', {
               class: 'me-1',
               text: '⚠️',
