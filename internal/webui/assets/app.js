@@ -314,8 +314,11 @@ function applyOverview(d, opts = {}) {
   setText('#kpiTokenInvalid', fmtNum(s.token_invalid));
   setText('#kpiInFlight', fmtNum(s.in_flight_full));
   setText('#kpiSticky', fmtNum(s.sticky_sessions));
-  // 总积分 = 池内各账号余额之和（与账号页同源）；曲线"今天"的点也用它。
-  state.totalCredits = (s.accounts || []).reduce((acc, a) => acc + Number(a.credits || 0), 0);
+  // 总积分 = 池内各账号**可用**余额之和（与账号页同源）；凭证失效账号按 0 计——
+  // 失效号仍留在池里（只是不参与选号），账面余额在账号页用删除线展示。
+  // 曲线"今天"的点也用它，才能与「日终总计 = 可用积分」的口径自洽。
+  state.totalCredits = (s.accounts || []).reduce(
+    (acc, a) => acc + (a.token_invalid ? 0 : Number(a.credits || 0)), 0);
   setText('#kpiCredits', fmtNum(state.totalCredits));
   if (d.credits) applyCredits(d.credits, opts, s.total);
 }
@@ -330,7 +333,7 @@ function applyCredits(c, opts = {}, poolTotal = null) {
   const poolPart = Number.isFinite(poolTotal) && poolTotal !== null ? ' / 池内共 ' + fmtNum(poolTotal) + ' 个' : '';
   setText('#creditToday',
     c.today + '：获得 ' + fmtNum(t.earned || 0) +
-    ' / 核销（消耗 ' + fmtNum(t.spent || 0) + ' + 过期&校正 ' + fmtNum(t.adjust || 0) + '）' +
+    ' / 核销（消耗 ' + fmtNum(t.spent || 0) + ' + 过期&校正 ' + fmtNum(t.adjust || 0) + '，校正含失效离池）' +
     ' / 净 ' + fmtNum(t.net || 0) +
     '　（今日有记账的账号 ' + fmtNum(ledgerAccounts) + ' 个' + poolPart + '）');
   setText('#kpiEarned', fmtNum(t.earned || 0));
@@ -391,6 +394,8 @@ function stopOverviewPolling() {
 
 // 三条序列的语义（flow=true 是流水线，画得更细、不出数据点）。
 // 「核销」= 消耗 + 过期&校正：曲线上画两项之和，tooltip 仍显示 A+B 让来源可核对。
+// 其中「校正」包含积分过期 / 上游回收 / 误差修正，以及凭证失效离池导致的可用积分损失；
+// 「获得」包含签到/活动奖励，以及失效账号回池后恢复的积分。
 // 三条线共用一根 y 轴（分段刻度），不堆叠：0 就是 0。
 const CREDIT_SERIES = [
   { key: 'credits', name: '日终总计', color: '#206bc4' },
@@ -539,7 +544,8 @@ function creditChartOption(labels, rows) {
           `<b>${labels[i]}</b>`,
           `日终总计：<b>${fmtNum(r.credits)}</b>`,
           `获得：${fmtNum(r.earned)}`,
-          // 核销 = 消耗 + 过期&校正；按需求显示 A+B，而不是合并后的结果。
+          // 核销 = 消耗 + 过期&校正（校正含凭证失效离池）；按需求显示 A+B，
+          // 而不是合并后的结果。明细口径见图下说明。
           `核销：${fmtNum(r.spent)} + ${fmtNum(r.adjust)}`,
           `净变化：${net > 0 ? '+' : ''}${fmtNum(net)}`,
         ].join('<br/>');
@@ -690,10 +696,12 @@ function dayLabels(todayISO, days) {
 //     credits_end 之和；
 //   - uid 非空 → 单账号：取该账号当天那条记录。
 //
+// 日终总计是**可用**积分：凭证失效离池当天后端把该账号 credits_end 置 0，
+// 回池当天恢复为当前余额（与「核销/获得」两条流水同源）。
 // 缺失日期一律按 0（需求：实际只有 3 天数据却看 7 天时，空的那几天用 0 填充）——
 // 三条线都不做沿用/插值，图上的空档就是 0。
-// 唯一的例外是**今天**那一点：用实时值（整池=当前总积分，单号=账号当前积分），
-// 因为"此刻的余额"不是缺失数据，日末快照可能还没写。
+// 唯一的例外是**今天**那一点：用实时可用值（整池=当前可用总积分，单号=账号当前
+// 可用积分；凭证失效按 0），因为"此刻的余额"不是缺失数据，日末快照可能还没写。
 function chartRows(payload, days, uid) {
   const labels = dayLabels(payload && payload.today, days);
   const byDate = new Map(((payload && payload.histories) || []).map((h) => [h.date, h]));
@@ -723,8 +731,11 @@ function chartRows(payload, days, uid) {
     };
   });
   if (rows.length) {
+    // 今天这一点用实时**可用**余额：凭证失效账号按 0（账面余额在账号页看）。
+    // 历史日直接读 credits_end——失效当天后端已经把它置 0，回池当天恢复。
+    const acc = uid ? (state.accounts || []).find((a) => a.uid === uid) : null;
     const live = uid
-      ? Number((((state.accounts || []).find((a) => a.uid === uid)) || {}).credits || 0)
+      ? (acc && acc.token_invalid ? 0 : Number((acc || {}).credits || 0))
       : Number(state.totalCredits || 0);
     rows[rows.length - 1].credits = live;
   }
@@ -770,9 +781,14 @@ async function openCreditChart(uid) {
   state.chartUID = uid;
   state.chartDays = 7;
   const acc = (state.accounts || []).find((a) => a.uid === uid);
+  // 弹窗标题下的当前积分按**可用**口径：凭证失效账号显示 0，账面余额放进括号说明。
+  const usable = acc && acc.token_invalid ? 0 : Number((acc || {}).credits || 0);
   $('#creditModalTitle').textContent = '积分曲线 · ' + uid;
   $('#creditModalMeta').textContent = acc
-    ? [acc.nickname || '', realmText(acc.realm), '当前积分 ' + fmtNum(acc.credits)].filter(Boolean).join(' · ')
+    ? [acc.nickname || '', realmText(acc.realm),
+      '当前可用积分 ' + fmtNum(usable) +
+      (acc.token_invalid ? '（账面 ' + fmtNum(acc.credits) + '，凭证失效不可用）' : '')]
+      .filter(Boolean).join(' · ')
     : '';
   const host = $('#creditModalChart');
   // 先丢弃旧实例再清空宿主：留着实例会指向被摘掉的 canvas（见 chartFor 的注释）。
@@ -996,7 +1012,19 @@ async function loadAccounts() {
             }),
           catBadge(a),
         ].filter(Boolean))]),
-        el('td', { class: 'text-start', text: fmtNum(a.credits) }),
+        // 积分列按**可用**口径：凭证失效账号显示 0，账面余额加删除线（一眼看出
+        // 这部分积分还在账上但已经用不了）；tooltip 给全两个数。
+        a.token_invalid
+          ? el('td', {
+            class: 'text-start',
+            title: '账面余额 ' + fmtNum(a.credits) + '，凭证失效不可用（当前可用 0）',
+          }, Number(a.credits) > 0
+            ? [
+              el('span', { class: 'text-body-secondary text-decoration-line-through', text: fmtNum(a.credits) }),
+              el('span', { class: 'ms-1', text: '0' }),
+            ]
+            : [el('span', { text: '0' })])
+          : el('td', { class: 'text-start', text: fmtNum(a.credits) }),
         el('td', { class: 'text-start', text: fmtNum(a.in_flight) }),
         el('td', { class: 'small text-body-secondary', text: credentialText(a) }),
         el('td', { class: 'small text-body-secondary', text: (a.proxy || '直连') + (a.weight ? ' / x' + a.weight : '') }),

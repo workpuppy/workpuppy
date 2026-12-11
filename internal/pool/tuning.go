@@ -12,10 +12,21 @@ import "time"
 // creditSink 积分流水回调（nil = 不记录）。由 Configure 注入，供日账本统计。
 var creditSink func(uid, realm string, delta, spent, balance int64)
 
+// creditAvailabilitySink 凭证失效离池/回池的积分可用性变化（nil = 不记录）。
+// 低频事件（只在状态跃迁时触发），不参与选号热路径。
+var creditAvailabilitySink func(uid, realm string, available bool, amount, balance int64)
+
 // emitCredit 只在接了回调时上报（热路径上零开销）。
 func emitCredit(uid, realm string, delta, spent, balance int64) {
 	if creditSink != nil {
 		creditSink(uid, realm, delta, spent, balance)
+	}
+}
+
+// emitCreditAvailability 只在接了回调时上报（失效/回池低频事件）。
+func emitCreditAvailability(uid, realm string, available bool, amount, balance int64) {
+	if creditAvailabilitySink != nil {
+		creditAvailabilitySink(uid, realm, available, amount, balance)
 	}
 }
 
@@ -33,6 +44,12 @@ type Options struct {
 	// CreditSink 积分流水回调（cmd/server 接到 creditledger 日账本）：
 	// delta=余额变化（>0 赚 / <0 调整）、spent=本次请求消耗、balance=当前余额。
 	CreditSink func(uid, realm string, delta, spent, balance int64)
+
+	// CreditAvailabilitySink 凭证失效离池/回池的积分可用性变化（cmd/server 接到日账本）：
+	//   - available=false → 失效离池，amount=失效时余额，balance=0（可用余额归零）；
+	//   - available=true  → 回池，amount=回池时当前余额，balance=当前余额。
+	// 与 CreditSink 分开：它表达的是「可用/不可用」的状态跃迁，不是一次余额回写。
+	CreditAvailabilitySink func(uid, realm string, available bool, amount, balance int64)
 }
 
 // Configure 用生效配置覆盖包级阈值（cmd/server 启动时调用一次）。
@@ -57,5 +74,8 @@ func Configure(o Options) {
 	}
 	if o.CreditSink != nil {
 		creditSink = o.CreditSink
+	}
+	if o.CreditAvailabilitySink != nil {
+		creditAvailabilitySink = o.CreditAvailabilitySink
 	}
 }

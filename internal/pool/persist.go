@@ -200,6 +200,7 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 		// JSON 解码自然忽略——无害遗留，不反推不迁移；成功率 EMA 因子已删。）
 		e := &entry{
 			a:                 &auth.Auth{UID: uid}, // placeholder，Add 时会换成完整凭证
+			placeholder:       true,
 			credits:           s.Credits,
 			disabled:          s.Disabled,
 			reason:            s.Reason,
@@ -220,6 +221,7 @@ func (p *Pool) applyAccountsLocked(accounts map[string]stateAccount) {
 			sessionDeadFails:  s.SessionDeadFails,
 			consecutiveFails:  s.ConsecutiveFails,
 			creditsExpiring:   expiring,
+			voidedCredits:     s.VoidedCredits,
 		}
 		// 旧快照迁移：manual_disabled / manual_reason 已并入 disabled + disabled_source。
 		// 旧的「手动停用」号在升级后必须仍然是禁用态（否则一次重启就把它悄悄放回
@@ -469,6 +471,7 @@ func (p *Pool) stateOverviewLocked() stateFile {
 		coolKind, reason := cooledReasonLocked(e, now)
 		sf.Accounts[uid] = stateAccount{
 			Credits:           e.credits,
+			VoidedCredits:     e.voidedCredits,
 			Disabled:          e.disabled,
 			Reason:            reason,
 			DisabledSource:    string(e.disabledSource),

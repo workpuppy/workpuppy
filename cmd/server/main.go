@@ -358,19 +358,41 @@ func main() {
 	p.SetAccountsRemovedHook(accessSync.OnRemoved)
 	p.SetAccountsSyncedHook(accessSync.OnSynced)
 	log.Printf("接入配置账号同步已启用：账号离池即时回调（启动时已对齐一次，无定时兜底）")
-	pool.Configure(pool.Options{CreditSink: func(uid, realm string, delta, spent, balance int64) {
-		if delta > 0 {
-			credits.RecordEarned(uid, realm, delta)
-		} else if delta < 0 {
-			credits.RecordAdjust(uid, realm, -delta)
-		}
-		if spent > 0 {
-			credits.RecordSpent(uid, realm, spent)
-		}
-		if balance != 0 {
+	pool.Configure(pool.Options{
+		CreditSink: func(uid, realm string, delta, spent, balance int64) {
+			if delta > 0 {
+				credits.RecordEarned(uid, realm, delta)
+			} else if delta < 0 {
+				credits.RecordAdjust(uid, realm, -delta)
+			}
+			if spent > 0 {
+				credits.RecordSpent(uid, realm, spent)
+			}
+			if balance != 0 {
+				credits.SetCreditsEnd(uid, balance)
+			}
+		},
+		CreditAvailabilitySink: func(uid, realm string, available bool, amount, balance int64) {
+			// 凭证失效离池：这部分积分从「可用」变成「不可用」，并入「过期&校正」。
+			// 回池：按当前余额重新变得可用，记「获得」。
+			// credits_end 跟着置 0 / 恢复：日终总计 = 可用积分，与净变化自洽。
+			if available {
+				credits.RecordEarned(uid, realm, amount)
+			} else {
+				credits.RecordAdjust(uid, realm, amount)
+			}
 			credits.SetCreditsEnd(uid, balance)
+		},
+	})
+	// 升级/停机期间状态与账本对齐：失效号补记核销、已恢复号补记获得（Q5A）。
+	// 补记后立刻落盘：pool 的 voided_credits 与账本流水必须一起持久化，
+	// 否则重启时一边有标记、一边没流水，会漏掉这笔核销/获得。
+	if n := p.BackfillVoidedCredits(); n > 0 {
+		if err := credits.Flush(); err != nil {
+			log.Printf("WARN: 启动对齐可用积分后落盘积分日账本失败: %v", err)
 		}
-	}})
+		log.Printf("[credits] 启动对齐 %d 个凭证失效账号的可用积分（失效补记核销、已恢复补记获得）", n)
+	}
 
 	h := server.NewHandler(server.Config{
 		Pool:                     p,

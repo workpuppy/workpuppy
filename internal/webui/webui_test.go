@@ -675,6 +675,9 @@ func TestOverviewWording(t *testing.T) {
 	for _, want := range []string{
 		"账号总数", "可用账号", "冷却中账号", "凭证失效账号", "在途已满的账号", "粘性绑定",
 		"总积分", "今日获得", "今日核销(消耗+过期&amp;校正)", "今日净变化",
+		// 校正口径：凭证失效离池导致的可用积分损失；回池恢复计入获得。
+		"凭证失效离池导致的可用积分损失", "回池后恢复的积分",
+		"日末<strong>可用</strong>余额之和", "凭证失效账号按 0 计",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("概览缺少文案 %q", want)
@@ -690,6 +693,10 @@ func TestOverviewWording(t *testing.T) {
 		"setText('#kpiEarned', fmtNum(t.earned",
 		"setText('#kpiSpent', fmtNum(t.spent",
 		"setText('#kpiAdjust', fmtNum(t.adjust", "setText('#kpiNet'", "+' + fmtNum(net)",
+		// 可用口径：总积分/曲线今天点排除凭证失效账号；账号表删除线显示账面余额。
+		"a.token_invalid ? 0 : Number(a.credits || 0)",
+		"acc.token_invalid ? 0 : Number((acc || {}).credits || 0)",
+		"text-decoration-line-through", "当前可用积分",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("图表文案缺少 %q（概览/弹窗系列名）", want)

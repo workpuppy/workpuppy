@@ -9,7 +9,8 @@ import (
 
 // adminCreditDaily GET /admin/credit-daily?days=30 —— 积分日账本。
 //
-// 口径：earned=赚（签到/活动）、spent=请求消耗、adjust=非请求的余额减少（过期/回收）。
+// 口径：earned=赚（签到/活动 + 凭证失效账号回池恢复）、spent=请求消耗、
+// adjust=非请求的余额减少（过期/回收/修正 + 凭证失效离池核销）。
 // 响应：today=当日日期；accounts=当日每账号明细（**内存热值**，实时）；
 //
 //	histories=历史每日汇总（落盘，最多 30 天，含当日）。
@@ -34,7 +35,7 @@ func (h *Handler) adminCreditDaily(w http.ResponseWriter, r *http.Request) {
 		"accounts":  snap.Accounts,
 		"histories": h.cfg.Credits.History(days),
 		"days":      days,
-		"hint":      "totals/accounts 是当日内存热值；histories 是落盘的每日汇总（每账号 earned/spent/adjust + 日末余额）",
+		"hint":      "totals/accounts 是当日内存热值；histories 是落盘的每日汇总（每账号 earned/spent/adjust + 日末可用余额；凭证失效账号按 0 计）",
 	})
 }
 

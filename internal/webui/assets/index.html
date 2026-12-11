@@ -290,12 +290,12 @@
               </div>
             </div></div></div>
           </div>
-          <!-- 积分总计：总积分来自池内各账号余额之和；获得/消耗/过期&校正来自积分日账本热值。 -->
+          <!-- 积分总计：总积分来自池内各账号**可用**余额之和（凭证失效按 0）；获得/消耗/过期&校正来自积分日账本热值。 -->
           <div class="row g-3 mb-3">
             <div class="col-6 col-lg-3"><div class="card h-100 wp-kpi wp-kpi-accent"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
-                  <div class="text-body-secondary small">总积分</div>
+                  <div class="text-body-secondary small" title="可用积分：池内各账号余额之和；凭证失效账号按 0 计（账面余额见账号页）">总积分</div>
                   <div class="fs-4 fw-semibold text-primary" id="kpiCredits">–</div>
                 </div>
                 <span class="wp-kpi-ico text-primary"><svg class="wp-ico" aria-hidden="true"><use href="#ti-wallet"/></svg></span>
@@ -304,7 +304,7 @@
             <div class="col-6 col-lg-3"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
-                  <div class="text-body-secondary small">今日获得</div>
+                  <div class="text-body-secondary small" title="今日获得 = 权威余额增加（签到/活动）+ 凭证失效账号回池后恢复的积分">今日获得</div>
                   <div class="fs-4 fw-semibold text-success" id="kpiEarned">–</div>
                 </div>
                 <span class="wp-kpi-ico text-success"><svg class="wp-ico" aria-hidden="true"><use href="#ti-arrow-up-right"/></svg></span>
@@ -318,7 +318,7 @@
                     <span id="kpiSpent">–</span><span>+</span><span id="kpiAdjust">–</span>
                   </div>
                 </div>
-                <span class="wp-kpi-ico text-danger" title="核销 = 消耗 + 过期&amp;校正（积分过期 / 上游回收 / 误差修正）">
+                <span class="wp-kpi-ico text-danger" title="核销 = 消耗 + 过期&amp;校正（积分过期 / 上游回收 / 误差修正 / 凭证失效离池导致的可用积分损失）">
                   <svg class="wp-ico" aria-hidden="true"><use href="#ti-arrow-down-right"/></svg>
                 </span>
               </div>
@@ -326,7 +326,7 @@
             <div class="col-6 col-lg-3"><div class="card h-100 wp-kpi"><div class="card-body">
               <div class="d-flex align-items-start justify-content-between">
                 <div>
-                  <div class="text-body-secondary small">今日净变化</div>
+                  <div class="text-body-secondary small" title="今日净变化 = 今日获得 − 今日核销（核销含消耗与过期&校正）">今日净变化</div>
                   <div class="fs-4 fw-semibold text-warning-emphasis" id="kpiNet">–</div>
                 </div>
                 <span class="wp-kpi-ico text-warning"><svg class="wp-ico" aria-hidden="true"><use href="#ti-activity"/></svg></span>
@@ -352,8 +352,8 @@
               <div class="credit-chart-host" id="overviewChart"></div>
               <div class="small text-body-secondary mt-1" id="overviewChartHint"></div>
               <div class="small text-body-secondary mt-2">
-                口径：整池按天汇总——<strong>日终总计</strong>=当天各账号日末余额之和（今天用实时余额）；
-                <strong>获得 / 核销（消耗+过期&amp;校正）</strong>=当天各账号之和。区间内没有记录的日期一律按 0 画。
+                口径：整池按天汇总——<strong>日终总计</strong>=当天各账号日末<strong>可用</strong>余额之和（今天用实时可用余额；凭证失效账号按 0 计）；
+                <strong>获得 / 核销（消耗+过期&amp;校正）</strong>=当天各账号之和。核销里的「校正」含积分过期、上游回收/修正，以及凭证失效离池导致的可用积分损失；「获得」含凭证失效账号回池后恢复的积分。区间内没有记录的日期一律按 0 画。
                 三条线各自独立、共用一根分段刻度轴（0–500 / 500–1千 / 1千–5千 / 5千–1万 / 1万–5万 …：每段等高、段内线性，轴顶向上取整到整数，如 1.86万 → 2万）：0 就落在 0 轴上，不会被别的线抬高；段边界与 tooltip 仍是原始积分。
                 点「账号」页每行第一列的昵称可看单号同口径曲线。
               </div>
@@ -378,7 +378,7 @@
                 <thead>
                   <tr>
                     <th>昵称</th><th>UID</th><th>服务区</th><th>状态</th>
-                    <th class="text-start" title="缓存值：最近一次签到 / 刷新余额回填的余额，最多滞后 30 分钟，不是实时余额">积分（缓存）</th><th class="text-start" title="当前正在处理的请求数（并发占用），不是历史请求量">在途</th>
+                    <th class="text-start" title="可用积分（缓存值：最近一次签到/刷新余额回填）；凭证失效账号按 0 计，删除线为账面余额">积分（缓存）</th><th class="text-start" title="当前正在处理的请求数（并发占用），不是历史请求量">在途</th>
                     <th>凭证</th><th>线路/权重</th><th class="text-start">操作</th>
                   </tr>
                 </thead>
@@ -644,8 +644,9 @@
         </div>
         <div class="credit-chart-host credit-chart-modal" id="creditModalChart"></div>
         <div class="small text-body-secondary mt-2">
-          口径：三条线各自独立、共用一根分段刻度轴（0–500 / 500–1千 / 1千–5千 / 5千–1万 / 1万–5万 …：每段等高、段内线性，轴顶向上取整到整数）——获得/核销（消耗+过期&amp;校正）是两条流水，<strong>日终总计</strong>是当日最后一次权威回写的余额；0 就是 0，不会被其它线抬高。
-          某日没有任何记录时三条线一律按 0 计；只有「今天」这一点用实时余额（账号当前积分 / 整池当前积分）。
+          口径：三条线各自独立、共用一根分段刻度轴（0–500 / 500–1千 / 1千–5千 / 5千–1万 / 1万–5万 …：每段等高、段内线性，轴顶向上取整到整数）——获得/核销（消耗+过期&amp;校正）是两条流水，<strong>日终总计</strong>是当日最后一次权威回写的<strong>可用</strong>余额（凭证失效账号按 0 计，回池后恢复为当前余额）；0 就是 0，不会被其它线抬高。
+          核销里的「校正」含积分过期、上游回收/修正、凭证失效离池导致的可用积分损失；「获得」含回池恢复的积分。
+          某日没有任何记录时三条线一律按 0 计；只有「今天」这一点用实时可用余额（账号当前可用积分 / 整池当前可用积分）。
           刻度与 tooltip 仍显示原始积分。
         </div>
       </div>

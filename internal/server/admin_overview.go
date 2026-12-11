@@ -30,7 +30,7 @@ func (h *Handler) adminOverview(w http.ResponseWriter, _ *http.Request) {
 			"accounts":  snap.Accounts,
 			"histories": h.cfg.Credits.History(30),
 			"days":      30,
-			"hint":      "totals/accounts 是当日内存热值；histories 是落盘的每日汇总",
+			"hint":      "totals/accounts 是当日内存热值；histories 是落盘的每日汇总（日末可用余额；凭证失效账号按 0 计）",
 		}
 		out["credits"] = credits
 	} else {

@@ -160,6 +160,12 @@ type ModelCostStatus struct {
 type entry struct {
 	refreshRisk *RefreshRiskState
 	a           *auth.Auth
+	// placeholder 启动时从 state.json 恢复的占位凭证（只有 UID，没有真实
+	// AccessToken/FilePath）。SyncToDir 用真凭证替换它时**不算一次凭证跃迁**：
+	// 否则「升级前已失效」的号会在 pool.Configure 接线账本之前就被记一笔核销
+	// （sink 还是 nil，流水丢失），BackfillVoidedCredits 又因 voidedCredits
+	// 已置位而跳过。置位在 applyAccountsLocked，清除在 upsertLocked。
+	placeholder bool
 	credits     int64
 	// creditsExpiring 即将过期（签到时按 expiringSoon 窗口判定）的可用积分子集，
 	// 是 credits 的一部分（credits = creditsExpiring + 长期积分）。选号权重对其
@@ -168,7 +174,13 @@ type entry struct {
 	// 签到之间第四因子（weightOf ×8）不应失忆——签到 09:30/21:30 定期刷新，
 	// 窗口外重启会丢快过期积分偏好，可能让奖励积分到期作废。
 	creditsExpiring int64
-	successCount    int64 // 累计成功
+	// voidedCredits 凭证失效离池时已核销（记入日账本 adjust）的积分。
+	// 只作为「是否已经记过核销」的幂等标记：失效/回池跃迁时置位/清零，
+	// 重启后从 state.json 恢复，避免同一个失效账号被重复记核销。
+	// 回池记「获得」按**当前余额**（不是本值）：失效期间该号被签到/刷新跳过，
+	// 余额只因在途请求的 spent 变化；那部分已在 NoteModelCost 里单独记账。
+	voidedCredits int64
+	successCount  int64 // 累计成功
 	// errTotal 累计错误（终身累计，仅状态展示用；选号权重不消费——原「成功率」
 	// 因子已删，见 pick.weightOf 注释与 success-ema-review）。
 	errTotal    int64     // 累计错误（终身累计，供状态展示；选号权重不消费，原成功率因子已删）
@@ -421,8 +433,12 @@ func (e *entry) fallbackKind(now time.Time) string {
 type stateAccount struct {
 	RefreshRisk *RefreshRiskState `json:"refresh_risk,omitempty"`
 	Credits     int64             `json:"credits"`
-	Disabled    bool              `json:"disabled"`
-	Reason      string            `json:"reason,omitempty"`
+	// VoidedCredits 凭证失效离池时已核销的积分（见 entry.voidedCredits）。
+	// 持久化：重启后不会把同一个失效账号再记一次核销，回池时也能据此判断
+	// 「这确实是一笔已经记过的失效」。
+	VoidedCredits int64  `json:"voided_credits,omitempty"`
+	Disabled      bool   `json:"disabled"`
+	Reason        string `json:"reason,omitempty"`
 	// DisabledSource 禁用来源（manual / system）。持久化：重启后运维仍能看出
 	// 「这个号是我自己禁的」还是「系统判坏的」，但**不影响任何判定**。
 	DisabledSource string `json:"disabled_source,omitempty"`

@@ -35,6 +35,7 @@ func (p *Pool) setCredits(uid string, credits int64, expiring *int64) {
 	p.mu.Lock()
 	var delta, balance int64
 	var realm string
+	invalid := false
 	if e, ok := p.byUID[uid]; ok {
 		prev := e.credits
 		if expiring != nil {
@@ -52,9 +53,12 @@ func (p *Pool) setCredits(uid string, credits int64, expiring *int64) {
 		delta = credits - prev
 		balance = credits
 		realm = e.a.Realm()
+		// 凭证失效期间整笔余额已经核销（adjust）；回池按当前余额记获得（Q3B）。
+		// 这里再记一次权威回写差额会重复，所以跳过。
+		invalid = e.a.TokenInvalidValue()
 	}
 	p.mu.Unlock()
-	if delta != 0 {
+	if delta != 0 && !invalid {
 		emitCredit(uid, realm, delta, 0, balance)
 	}
 }

@@ -87,24 +87,36 @@ func (p *Pool) MarkTokenInvalid(uid, reason string) (found, changed bool) {
 	if uid == "" {
 		return false, false
 	}
-	// 标记属于凭证（auth.Auth），**文件 I/O 必须在池锁之外**：先短锁拿到 Auth，再
-	// 在锁外写文件。写失败不撤内存标记（账号仍要摘出选号），只记 WARN。
-	p.mu.RLock()
+	// 标记属于凭证（auth.Auth），**文件 I/O 必须在池锁之外**：先在池锁内占住
+	// voidedCredits（保证核销只记一次），再在锁外写文件。
+	p.mu.Lock()
 	e, ok := p.byUID[uid]
-	var a *auth.Auth
-	if ok {
-		a = e.a
-	}
-	p.mu.RUnlock()
-	if !ok || a == nil {
+	if !ok || e.a == nil {
+		p.mu.Unlock()
 		return false, false
 	}
+	a := e.a
 	if a.TokenInvalidValue() {
+		p.mu.Unlock()
 		return true, false // 幂等：重复失败不刷新时间戳（也避免每次抖动文件 mtime 触发重扫）
 	}
+	amount := int64(0)
+	if e.credits > 0 && e.voidedCredits == 0 {
+		e.voidedCredits = e.credits
+		amount = e.credits
+		p.dirty.Store(true)
+	}
+	realm := a.Realm()
+	p.mu.Unlock()
+
 	if err := a.MarkTokenInvalid(reason, time.Now()); err != nil {
 		log.Printf("WARN: [pool] %s 凭证失效标记写回 auth 文件失败：%v（内存标记仍生效）",
 			logfmt.Label(uid, a.Nickname), err)
+	}
+	if amount > 0 {
+		// 失效离池 = 这部分积分从「可用」变成「不可用」：记一笔校正（核销）。
+		// 只在上面的状态跃迁里发一次；重启后 voidedCredits 仍非零，不会重复记。
+		emitCreditAvailability(uid, realm, false, amount, 0)
 	}
 	log.Printf("WARN: [pool] %s 凭证被上游拒绝（%s）→ 已标记 token 失效并移出选号与自动任务；重新扫码/接码覆盖 auth 文件后自动恢复",
 		logfmt.Label(uid, a.Nickname), reason)
@@ -120,21 +132,37 @@ func (p *Pool) MarkTokenInvalid(uid, reason string) (found, changed bool) {
 // 面板「启用」**不解除**本标记：它清的是禁用位，而"上游拒绝过这份凭证"这件事
 // 不会因为点一下按钮就改变（用户实测反馈：启用后依旧 401）。
 func (p *Pool) ClearTokenInvalid(uid string) bool {
-	p.mu.RLock()
+	p.mu.Lock()
 	e, ok := p.byUID[uid]
-	var a *auth.Auth
-	if ok {
-		a = e.a
-	}
-	p.mu.RUnlock()
-	if !ok || a == nil || !a.TokenInvalidValue() {
+	if !ok || e.a == nil {
+		p.mu.Unlock()
 		return false
 	}
+	a := e.a
+	if !a.TokenInvalidValue() {
+		p.mu.Unlock()
+		return false
+	}
+	amount := int64(0)
+	if e.voidedCredits > 0 {
+		// 回池按**当前余额**记「获得」（Q3B）：失效期间该号被签到/刷新跳过，
+		// 余额只因在途请求的 spent 变化；那部分已在 NoteModelCost 里单独记账，
+		// 这里再按当前余额记一次，净额正好等于「失效前 − 失效期间消耗」。
+		amount = e.credits
+		e.voidedCredits = 0
+		p.dirty.Store(true)
+	}
+	realm := a.Realm()
+	p.mu.Unlock()
+
 	if err := a.ClearTokenInvalid(); err != nil {
 		log.Printf("WARN: [pool] %s 解除凭证失效标记写回 auth 文件失败：%v（内存标记已清）",
 			logfmt.Label(uid, a.Nickname), err)
 	}
 	p.ClearSessionDead(uid) // 旧凭证的失败史不再适用（否则新 token 再吃 2 次就自动禁用）
+	if amount > 0 {
+		emitCreditAvailability(uid, realm, true, amount, amount)
+	}
 	return true
 }
 
@@ -151,6 +179,53 @@ func (p *Pool) TokenInvalidState(uid string) (invalid bool, reason string, at ti
 		at = time.Unix(atUnix, 0)
 	}
 	return invalid, reason, at, true
+}
+
+// BackfillVoidedCredits 启动时把「升级前就已经凭证失效」的账号补记一次核销，
+// 让总积分立刻变成可用口径（Q5A）；同时处理反向：停机期间已经重扫/接码恢复的
+// 账号补记一次获得，否则账本会漏掉「回池」这一笔，日终总计与净变化对不上。
+// 只处理「状态与 voidedCredits 不一致」的账号：升级后正常跃迁的号在
+// MarkTokenInvalid / ClearTokenInvalid 里已经记过，不会重复。
+//
+// 补记后立刻落盘：否则重启时 state.json 仍是旧标记，会再补记一次。
+// 返回本次对齐的账号数（0 = 没有需要补记的）。
+func (p *Pool) BackfillVoidedCredits() int {
+	type event struct {
+		uid       string
+		realm     string
+		available bool
+		amount    int64
+		balance   int64
+	}
+	var events []event
+	p.mu.Lock()
+	for uid, e := range p.byUID {
+		if e.a == nil {
+			continue
+		}
+		invalid := e.a.TokenInvalidValue()
+		switch {
+		case invalid && e.credits > 0 && e.voidedCredits == 0:
+			// 升级前已失效：补记核销。
+			e.voidedCredits = e.credits
+			p.dirty.Store(true)
+			events = append(events, event{uid: uid, realm: e.a.Realm(), available: false, amount: e.credits, balance: 0})
+		case !invalid && e.voidedCredits > 0:
+			// 停机期间已恢复（重扫/接码覆盖了 auth 文件）：补记获得。
+			amount := e.credits
+			e.voidedCredits = 0
+			p.dirty.Store(true)
+			events = append(events, event{uid: uid, realm: e.a.Realm(), available: true, amount: amount, balance: amount})
+		}
+	}
+	p.mu.Unlock()
+	for _, ev := range events {
+		emitCreditAvailability(ev.uid, ev.realm, ev.available, ev.amount, ev.balance)
+	}
+	if len(events) > 0 {
+		p.Flush()
+	}
+	return len(events)
 }
 
 // ClearDisabled 解除禁用（**唯一**的解除入口，手动禁用与系统禁用都由此解除），
@@ -324,6 +399,7 @@ func (p *Pool) DisabledState(uid string) (disabled bool, reason string, source D
 func (p *Pool) ReenableIfCredits(uid string, remain int64) {
 	var delta, balance int64
 	var realm string
+	invalid := false
 	p.mu.Lock()
 	if e, ok := p.byUID[uid]; ok {
 		prev := e.credits
@@ -335,10 +411,13 @@ func (p *Pool) ReenableIfCredits(uid string, remain int64) {
 		delta = e.credits - prev
 		balance = e.credits
 		realm = e.a.Realm()
+		// 凭证失效期间整笔余额已经核销（adjust）；回池按当前余额记获得（Q3B）。
+		// 这里再记一次权威回写差额会重复，所以跳过。
+		invalid = e.a.TokenInvalidValue()
 		p.dirty.Store(true)
 	}
 	p.mu.Unlock()
-	if delta != 0 {
+	if delta != 0 && !invalid {
 		emitCredit(uid, realm, delta, 0, balance)
 	}
 }
@@ -419,6 +498,10 @@ func (p *Pool) NoteModelCost(uid, model string, credit float64, tokens int) {
 	// 签到仍定期覆盖（ReenableIfCredits/SetCreditsDetailed 以 authoritative 余额
 	// 重置），扣减只是两次签到之间的内插估计；credit=0（免费请求）不动余额。
 	creditsBeforeEmit := e.credits
+	// 凭证失效期间不记 spent：失效时已按当时余额整笔核销（adjust），在途请求
+	// 把余额扣到 current 后，回池按 current 记 earned（Q3B）——差额已经体现在
+	// 「核销 − 获得」里；再记一笔 spent 会把同一笔消耗扣两次。
+	invalid := e.a.TokenInvalidValue()
 	if credit > 0 {
 		d := int64(credit + 0.5) // 四舍五入，与测试口径一致（2.5 → 3）
 		if d > e.credits {
@@ -432,7 +515,7 @@ func (p *Pool) NoteModelCost(uid, model string, credit float64, tokens int) {
 			e.creditsExpiring -= d
 		}
 	}
-	if spent := creditsBeforeEmit - e.credits; spent > 0 {
+	if spent := creditsBeforeEmit - e.credits; spent > 0 && !invalid {
 		emitCredit(uid, e.a.Realm(), 0, spent, e.credits)
 	}
 	if e.modelCost == nil {

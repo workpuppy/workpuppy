@@ -335,8 +335,12 @@ func (p *Pool) SetRandomSource(fn func(n int64) int64) {
 func (p *Pool) Add(a *auth.Auth) {
 	p.mu.Lock()
 	_, existed := p.byUID[a.UID]
+	ev := p.creditAvailabilityTransitionLocked(a)
 	p.upsertLocked(a)
 	p.mu.Unlock()
+	if ev != nil {
+		emitCreditAvailability(ev.uid, ev.realm, ev.available, ev.amount, ev.balance)
+	}
 	if !existed {
 		p.fireAccountsAdded([]string{a.UID})
 	}
@@ -416,12 +420,16 @@ func (p *Pool) fireAccountsRemoved(removed []RemovedAccount) {
 // 被剔除的 UID 会触发「账号离池」回调（见 SetAccountsRemovedHook）。
 func (p *Pool) SyncToDir(auths []*auth.Auth) {
 	added := make([]string, 0, len(auths))
+	var availEvents []creditAvailabilityEvent
 	p.mu.Lock()
 	seen := make(map[string]bool, len(auths))
 	for _, a := range auths {
 		seen[a.UID] = true
 		if _, ok := p.byUID[a.UID]; !ok {
 			added = append(added, a.UID)
+		}
+		if ev := p.creditAvailabilityTransitionLocked(a); ev != nil {
+			availEvents = append(availEvents, *ev)
 		}
 		p.upsertLocked(a)
 	}
@@ -439,9 +447,55 @@ func (p *Pool) SyncToDir(auths []*auth.Auth) {
 		p.saveLocked()
 	}
 	p.mu.Unlock()
+	// 可用性跃迁在锁外上报：账本回调可能写盘，不能在池锁内做。
+	for _, ev := range availEvents {
+		emitCreditAvailability(ev.uid, ev.realm, ev.available, ev.amount, ev.balance)
+	}
 	p.fireAccountsAdded(added)
 	p.fireAccountsRemoved(removed)
 	p.fireAccountsSynced()
+}
+
+// creditAvailabilityEvent 一次「凭证失效/回池」跃迁（供锁外上报日账本）。
+type creditAvailabilityEvent struct {
+	uid       string
+	realm     string
+	available bool
+	amount    int64
+	balance   int64
+}
+
+// creditAvailabilityTransitionLocked 在换凭证前判定 token_invalid 的跃迁：
+//   - 旧凭证失效、新凭证有效 → 回池，记获得（按当前余额，Q3B）；
+//   - 旧凭证有效、新凭证失效 → 失效，记核销（按当前余额）。
+//
+// 正常失效走 MarkTokenInvalid（上游 401/12153），这里兜住「重新扫码/接码覆盖
+// auth 文件」与「手工改 auth 文件」两条路径。调用方必须已持 p.mu；返回的事件
+// 必须在锁外 emit（账本回调可能落盘）。
+func (p *Pool) creditAvailabilityTransitionLocked(a *auth.Auth) *creditAvailabilityEvent {
+	e, ok := p.byUID[a.UID]
+	if !ok || e.a == nil {
+		return nil
+	}
+	// 启动时从 state.json 恢复的占位凭证不是一次真实跃迁：真凭证替换它时
+	// 只记录当前状态，核销交给 pool.Configure 之后的 BackfillVoidedCredits。
+	if e.placeholder {
+		return nil
+	}
+	oldInvalid := e.a.TokenInvalidValue()
+	newInvalid := a.TokenInvalidValue()
+	switch {
+	case !oldInvalid && newInvalid && e.credits > 0 && e.voidedCredits == 0:
+		e.voidedCredits = e.credits
+		p.dirty.Store(true)
+		return &creditAvailabilityEvent{uid: a.UID, realm: a.Realm(), available: false, amount: e.credits, balance: 0}
+	case oldInvalid && !newInvalid && e.voidedCredits > 0:
+		amount := e.credits
+		e.voidedCredits = 0
+		p.dirty.Store(true)
+		return &creditAvailabilityEvent{uid: a.UID, realm: a.Realm(), available: true, amount: amount, balance: amount}
+	}
+	return nil
 }
 
 // reasonIsCredential 判定一条系统禁用原因是否属于「凭证被上游拒绝」。
@@ -476,6 +530,7 @@ func (p *Pool) upsertLocked(a *auth.Auth) {
 			p.clearCredentialFailuresLocked(e, a)
 		}
 		e.a = a // 保留 credits/cooling 状态
+		e.placeholder = false
 		return
 	}
 	p.byUID[a.UID] = &entry{a: a}
