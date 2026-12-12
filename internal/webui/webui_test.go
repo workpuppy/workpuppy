@@ -338,10 +338,10 @@ func TestAccountCreditChartWiring(t *testing.T) {
 	for _, want := range []string{
 		"data-chart-uid", "openCreditChart", "chartRows", "dayLabels", "CREDIT_SERIES",
 		"renderOverviewChart", "renderChart", "creditChartOption", "window.echarts",
-		// 分段刻度：0–500 / 500–1千 / 1千–5千 / 5千–1万 / 1万–5万 …，每段等高、段内线性；
-		// 区间底色走 yAxis.splitArea（有底色就不画辅助线），段边界标签是"数字 + 中文单位"；
-		// 轴顶按显示单位向上取整（1.86万 → 2万）。
-		"bandMap", "chartBandEdges", "splitArea", "fmtBand", "ceilBandTop",
+		// 分段刻度：0–500 / 500–1,000 / 1,000–5,000 / 5,000–10,000 …，每段等高、段内线性；
+		// 区间底色走 yAxis.splitArea（有底色就不画辅助线），段边界标签走 fmtNum（千分位
+		// 逗号，和 KPI / 表格 / tooltip 同一套写法）；轴顶按整单位向上取整（18,600 → 20,000）。
+		"bandMap", "chartBandEdges", "splitArea", "fmtNum(edges[v])", "ceilBandTop",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("app.js 缺少 %s（积分曲线/缺失日期补 0）", want)

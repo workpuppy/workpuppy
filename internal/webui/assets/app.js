@@ -423,37 +423,25 @@ function chartTheme() {
   };
 }
 
-// fmtBand 段边界标签用的紧凑数字，统一成"数字 + 中文单位"（500 / 1千 / 5千 / 1万 / 1.86万）。
-// 不用 k/M 这类英文缩写：整块界面都是中文量级（万 / 亿），混着 k 读起来要换算。
-// 不补 ".0"：边界就是 0 / 500 / 1千 / 1万，多一个零头只是噪声。
-function fmtBand(v) {
-  const n = Number(v) || 0;
-  const abs = Math.abs(n);
-  const trim = (x) => String(Number(x.toFixed(2)));
-  if (abs >= 1e8) return trim(n / 1e8) + '亿';
-  if (abs >= 1e4) return trim(n / 1e4) + '万';
-  if (abs >= 1e3) return trim(n / 1e3) + '千';
-  return String(Math.round(n));
-}
-
 // ── 分段刻度：每段等高、段内线性 ────────────────────────────────
-// 轴被切成若干「区间」：0–500 / 500–1千 / 1千–5千 / 5千–1万 / 1万–5万 / 5万–10万 /
-// 10万–50万 …（每个数量级取 5× 与 10× 两档为界，第一段 0–500），每段在画布上占
-// **同样高度**，段内按原始积分**线性**映射。换来三件事：
+// 轴被切成若干「区间」：0–500 / 500–1,000 / 1,000–5,000 / 5,000–10,000 / 10,000–50,000 …
+// （每个数量级取 5× 与 10× 两档为界，第一段 0–500），每段在画布上占**同样高度**，
+// 段内按原始积分**线性**映射。换来三件事：
 //   - 段内"多 1 点积分 = 多同样多的像素"，读数可以直接目测，不再被对数拧过；
 //   - 段与段之间才压缩（否则 0–500 放在 10 万的轴上会被压成一条线，根本看不见）；
 //   - 段边界本身就是刻度标签，区间底色交替，边界一眼能认，所以不再画辅助线。
 // 代价是低值段被整段放大：段数越少，0–500 占的画布越高。
 //
-// 段数不写死：铺到最大值所在的那一档，上沿取"最大值向上取整到显示单位的整数"
-// （1.86万 → 2万），所以轴顶既不留一大段空白，标签也永远是好读的整数。
+// 段数不写死：铺到最大值所在的那一档，上沿取"最大值向上取整到整单位"
+// （18,600 → 20,000），所以轴顶既不留一大段空白，标签也永远是好读的整数。
+// 标签一律走 fmtNum（千分位逗号），和页面其它数字（KPI、表格、tooltip）同一套写法。
 const BAND_STEPS = [
   500, 1e3, 5e3, 1e4, 5e4, 1e5, 5e5, 1e6, 5e6, 1e7, 5e7, 1e8, 5e8, 1e9, 5e9, 1e10,
 ];
 
-// ceilBandTop 把轴上限向上取整到"显示单位的整数"：1.86万 → 2万，121.3万 → 122万，
-// 5.2千 → 6千。单位跟着量级走（十位 / 千 / 万 / 亿），和 fmtBand 的标签同一套，
-// 所以轴顶一定是 2万 这种整数，而不是 18600。
+// ceilBandTop 把轴上限向上取整到"整单位"：18,600 → 20,000，52,300 → 60,000，
+// 1,213,000 → 1,220,000。单位跟着量级走（十位 / 千 / 万 / 亿），所以轴顶一定是
+// 20,000 这种整数，而不是 18,600。
 // 顺带解决"轴顶跟着实时余额抖"的问题：只有跨过整单位时才跳一档。
 function ceilBandTop(n) {
   const abs = Math.max(0, Math.abs(Number(n) || 0));
@@ -464,7 +452,7 @@ function ceilBandTop(n) {
   return Math.ceil(abs / unit) * unit;
 }
 
-// chartBandEdges 生成区间边界：0, 500, 1千, 5千, 1万, 5万, 10万, 50万, … 最后一段的
+// chartBandEdges 生成区间边界：0, 500, 1,000, 5,000, 10,000, 50,000, … 最后一段的
 // 上沿是 ceilBandTop(最大值)；它可能正好落在某个基准上，那就不会重复加边。
 // 没有数据（全 0 或不足 500）时是 0–500 的单段线性，不会出现退化轴。
 function chartBandEdges(maxRaw) {
@@ -561,7 +549,8 @@ function creditChartOption(labels, rows) {
     },
     yAxis: {
       // 轴不画刻度线也不画辅助线：区间底色（splitArea）+ 左侧边界标签就是刻度。
-      // interval:1 = 每个区间恰好一格；axisLabel 把 0/1/2/3 翻译成 0/50/100/500/1k…
+      // interval:1 = 每个区间恰好一格；axisLabel 把 0/1/2/3 翻译成 0/500/1,000/5,000…
+      // 标签用 fmtNum（千分位逗号），和 KPI / 表格 / tooltip 的数字写法一致。
       type: 'value', min: 0, max: bands, interval: 1, position: 'left',
       axisLine: { show: false },
       axisTick: { show: false },
@@ -569,7 +558,7 @@ function creditChartOption(labels, rows) {
       splitArea: { show: true, areaStyle: { color: t.band } },
       axisLabel: {
         show: true, color: t.text, fontSize: 10, margin: 8,
-        formatter: (v) => (Number.isInteger(v) && edges[v] != null ? fmtBand(edges[v]) : ''),
+        formatter: (v) => (Number.isInteger(v) && edges[v] != null ? fmtNum(edges[v]) : ''),
       },
     },
     series: order.map((s) => ({
