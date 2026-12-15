@@ -57,7 +57,7 @@ type Schedule struct {
 	// 这个摊的是**账号之间**的分布。
 	SpreadWindow string `json:"spread_window"`
 	// IntraRequestJitterMin/Max 同一账号内连续请求之间的随机间隔区间（时长字符串，
-	// 如 "10s" / "30s"）。签到链路「刷新 → 签到 → 查余额」、旅行「查有无猫 → 查状态 →
+	// 如 "5s" / "15s"）。签到链路「刷新 → 签到 → 查余额」、旅行「查有无猫 → 查状态 →
 	// 派出/领奖」这些同号同秒背靠背的请求，各步之间按 uniform[min,max] 等待。
 	// 两者都 "0" = 关闭；min>max 在加载期报错。
 	IntraRequestJitterMin string `json:"intra_request_jitter_min"`

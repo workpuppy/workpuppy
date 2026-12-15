@@ -24,7 +24,7 @@ func TestDefaultComesFromExampleConfig(t *testing.T) {
 	if got := strings.Join(c.Schedule.CheckinTime, ","); got != "09:30,21:30" {
 		t.Errorf("排程默认值不来自示例：%s", got)
 	}
-	if c.Schedule.SpreadWindow != "30m" || c.Schedule.IntraRequestJitterMin != "10s" {
+	if c.Schedule.SpreadWindow != "30m" || c.Schedule.IntraRequestJitterMin != "5s" {
 		t.Errorf("节奏默认值不来自示例：%+v", c.Schedule)
 	}
 	if c.SessionSticky.TTL != "30m" || !c.SessionSticky.Enabled {
@@ -52,7 +52,7 @@ func TestNormalizeIsNoOpOnDefaults(t *testing.T) {
 	if strings.Join(c.Schedule.CheckinTime, ",") != strings.Join(before.Schedule.CheckinTime, ",") {
 		t.Errorf("normalize 改了排程：%v → %v", before.Schedule.CheckinTime, c.Schedule.CheckinTime)
 	}
-	if c.SpreadWindowDur != 30*time.Minute || c.IntraJitterMinD != 10*time.Second || c.IntraJitterMaxD != 30*time.Second {
+	if c.SpreadWindowDur != 30*time.Minute || c.IntraJitterMinD != 5*time.Second || c.IntraJitterMaxD != 15*time.Second {
 		t.Errorf("派生值不对：spread=%v jitter=%v~%v", c.SpreadWindowDur, c.IntraJitterMinD, c.IntraJitterMaxD)
 	}
 }
@@ -275,7 +275,7 @@ func TestSpreadWindowAndJitterParsed(t *testing.T) {
 	}
 }
 
-// 缺省值：spread_window=30m、jitter=10s~30s（用户要求的默认区间）。
+// 缺省值：spread_window=30m、jitter=5s~15s（用户要求的默认区间）。
 func TestSpreadAndJitterDefaults(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "c.json")
@@ -287,8 +287,8 @@ func TestSpreadAndJitterDefaults(t *testing.T) {
 	if c.SpreadWindowDur != 30*time.Minute {
 		t.Errorf("spread_window 默认 = %v want 30m", c.SpreadWindowDur)
 	}
-	if c.IntraJitterMinD != 10*time.Second || c.IntraJitterMaxD != 30*time.Second {
-		t.Errorf("jitter 默认 = %v~%v want 10s~30s", c.IntraJitterMinD, c.IntraJitterMaxD)
+	if c.IntraJitterMinD != 5*time.Second || c.IntraJitterMaxD != 15*time.Second {
+		t.Errorf("jitter 默认 = %v~%v want 5s~15s", c.IntraJitterMinD, c.IntraJitterMaxD)
 	}
 }
 

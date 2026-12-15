@@ -175,7 +175,7 @@ func sortDurations(d []time.Duration) {
 // 这些请求同一账号、同一域名、同一秒内背靠背发出——比"整批账号挤在一起"更像机器。
 //
 // 间隔区间由 config.json 的 `schedule.intra_request_jitter_min/max` 决定
-// （默认 10s~30s；两者都设 0 = 关闭）。取值语义：
+// （默认 5s~15s；两者都设 0 = 关闭）。取值语义：
 //   - 每次等待 = uniform[min, max]；
 //   - max <= min 时退化为固定间隔 min（配置里 min>max 会在加载期报错）；
 //   - 两个都为 0 → 不等待（测试与排障用）。
