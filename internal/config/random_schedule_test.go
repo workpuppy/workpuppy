@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 func TestRandomScheduleConfigDefaultAndBounds(t *testing.T) {
@@ -35,26 +36,36 @@ func TestRandomScheduleConfigDefaultAndBounds(t *testing.T) {
 	}
 }
 
+// 手动抖动区间是时长字符串（account_delay_min/max，秒数后缀已去掉）：
+// 解析成 time.Duration、校验 0 <= min <= max，且默认 0s~15s。
 func TestAccountDelayConfigBoundsAndCompatibility(t *testing.T) {
-	for _, pair := range [][2]int{{0, 0}, {0, 120}, {30, 120}, {600, 600}} {
+	for _, pair := range [][2]string{
+		{"0s", "0s"}, {"0s", "120s"}, {"30s", "120s"}, {"10m", "20m"},
+	} {
 		s := DefaultSchedule()
-		s.AccountDelayMinSeconds = pair[0]
-		s.AccountDelayMaxSeconds = pair[1]
+		s.AccountDelayMin, s.AccountDelayMax = pair[0], pair[1]
 		if err := s.Normalize(); err != nil {
 			t.Fatalf("valid range %v: %v", pair, err)
 		}
 	}
-	for _, pair := range [][2]int{{-1, 120}, {30, 29}, {0, 601}, {0, -1}} {
+	for _, pair := range [][2]string{
+		{"-1s", "120s"}, {"30s", "29s"}, {"0s", "-1s"}, {"abc", "15s"}, {"0s", "xyz"},
+	} {
 		s := DefaultSchedule()
-		s.AccountDelayMinSeconds = pair[0]
-		s.AccountDelayMaxSeconds = pair[1]
+		s.AccountDelayMin, s.AccountDelayMax = pair[0], pair[1]
 		if err := s.Normalize(); err == nil {
 			t.Fatalf("invalid range accepted: %v", pair)
 		}
 	}
 	s := DefaultSchedule()
-	if s.AccountDelayMinSeconds != 3 || s.AccountDelayMaxSeconds != 15 {
-		t.Fatalf("默认账号级抖动应为 3~15s（config.default.json），实际 %d~%d",
-			s.AccountDelayMinSeconds, s.AccountDelayMaxSeconds)
+	if err := s.Normalize(); err != nil {
+		t.Fatalf("normalize defaults: %v", err)
+	}
+	if s.AccountDelayMinDur != 0 || s.AccountDelayMaxDur != 15*time.Second {
+		t.Fatalf("默认手动抖动应为 0s~15s（config.default.json），实际 %v~%v",
+			s.AccountDelayMinDur, s.AccountDelayMaxDur)
+	}
+	if s.ManualAccountDelayDur != 15*time.Second {
+		t.Fatalf("默认 manual_account_delay 应为 15s，实际 %v", s.ManualAccountDelayDur)
 	}
 }

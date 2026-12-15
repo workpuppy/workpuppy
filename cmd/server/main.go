@@ -237,8 +237,8 @@ func main() {
 		CatchupWindow:      cfg.Schedule.CatchupWindowDur,
 	})
 	sch := scheduler.New(scheduler.Config{
-		AccountDelayMinSeconds: cfg.Schedule.AccountDelayMinSeconds,
-		AccountDelayMaxSeconds: cfg.Schedule.AccountDelayMaxSeconds,
+		AccountDelayMin:        cfg.Schedule.AccountDelayMinDur,
+		AccountDelayMax:        cfg.Schedule.AccountDelayMaxDur,
 		RandomDelayMinutes:     cfg.Schedule.RandomDelayMinutes,
 		RandomDelaySeed:        scheduleSeed,
 		Pool:                   p,

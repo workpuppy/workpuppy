@@ -16,19 +16,19 @@ func TestManualGapBoundsAndZeroRange(t *testing.T) {
 	manualAccountDelay = 10 * time.Second
 	t.Cleanup(func() { manualAccountDelay = old })
 
-	s := New(Config{AccountDelayMinSeconds: 3, AccountDelayMaxSeconds: 8})
+	s := New(Config{AccountDelayMin: 3 * time.Second, AccountDelayMax: 8 * time.Second})
 	for i := 0; i < 100; i++ {
 		gap := s.manualGap()
 		if gap < 13*time.Second || gap > 18*time.Second {
 			t.Fatalf("gap out of range: %s want [13s,18s]", gap)
 		}
 	}
-	s.cfg.AccountDelayMinSeconds, s.cfg.AccountDelayMaxSeconds = 0, 0
+	s.cfg.AccountDelayMin, s.cfg.AccountDelayMax = 0, 0
 	if got := s.manualGap(); got != 10*time.Second {
 		t.Fatalf("零范围应回落到基线：%s", got)
 	}
-	// 非法范围（min>max / 超上限）同样回落基线，不产生负等待。
-	s.cfg.AccountDelayMinSeconds, s.cfg.AccountDelayMaxSeconds = 30, 10
+	// 非法范围（min>max）同样回落基线，不产生负等待。
+	s.cfg.AccountDelayMin, s.cfg.AccountDelayMax = 30*time.Second, 10*time.Second
 	if got := s.manualGap(); got != 10*time.Second {
 		t.Fatalf("非法范围应回落基线：%s", got)
 	}
@@ -66,7 +66,7 @@ func TestSpreadWaitCanBeCancelled(t *testing.T) {
 func TestScriptCommandsHaveNoAccountDelayFlags(t *testing.T) {
 	installTaskBins(t, TaskBinSchool, TaskBinRunner)
 	f := installFakeExec(t)
-	s := New(Config{AccountDelayMinSeconds: 3, AccountDelayMaxSeconds: 15})
+	s := New(Config{AccountDelayMin: 3 * time.Second, AccountDelayMax: 15 * time.Second})
 	s.RunSchoolNow()
 	manual := append([]string(nil), f.lastArgs...)
 	s.dispatch(context.Background(), taskSchool)
@@ -103,7 +103,7 @@ func TestStaggeredCoincidentTaskTypesDoNotOverlap(t *testing.T) {
 	old := newScriptCmd
 	newScriptCmd = func(string, ...string) scriptRunner { return &spacingBatchCommand{&active, &maximum, &calls} }
 	t.Cleanup(func() { newScriptCmd = old })
-	s := New(Config{AccountDelayMinSeconds: 30, AccountDelayMaxSeconds: 120})
+	s := New(Config{AccountDelayMin: 30 * time.Second, AccountDelayMax: 120 * time.Second})
 	s.runBatch(context.Background(), []taskKind{taskSchool, taskCat})
 	if maximum.Load() != 1 || calls.Load() != 2 {
 		t.Fatalf("batches overlapped: max=%d calls=%d", maximum.Load(), calls.Load())

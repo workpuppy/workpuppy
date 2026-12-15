@@ -292,15 +292,23 @@ func TestSpreadAndJitterDefaults(t *testing.T) {
 	}
 }
 
-// 合并后的手动间隔：默认 60s，且只在手动链路使用（定时链路用 spread_window）。
+// 合并后的手动间隔：默认 15s（抖动默认 0s~15s），且只在手动链路使用（定时用 spread_window）。
 func TestScheduleManualAccountDelayDefault(t *testing.T) {
 	c := Default()
 	if err := c.normalize(); err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
-	if c.Schedule.ManualAccountDelay != "60s" || c.Schedule.ManualAccountDelayDur != 60*time.Second {
-		t.Fatalf("manual_account_delay=%q/%v want 60s/1m",
+	if c.Schedule.ManualAccountDelay != "15s" || c.Schedule.ManualAccountDelayDur != 15*time.Second {
+		t.Fatalf("manual_account_delay=%q/%v want 15s",
 			c.Schedule.ManualAccountDelay, c.Schedule.ManualAccountDelayDur)
+	}
+	if c.Schedule.AccountDelayMin != "0s" || c.Schedule.AccountDelayMinDur != 0 {
+		t.Fatalf("account_delay_min=%q/%v want 0s/0",
+			c.Schedule.AccountDelayMin, c.Schedule.AccountDelayMinDur)
+	}
+	if c.Schedule.AccountDelayMax != "15s" || c.Schedule.AccountDelayMaxDur != 15*time.Second {
+		t.Fatalf("account_delay_max=%q/%v want 15s",
+			c.Schedule.AccountDelayMax, c.Schedule.AccountDelayMaxDur)
 	}
 	// 显式配置生效（0 = 关闭手动间隔）。
 	dir := t.TempDir()
@@ -312,6 +320,26 @@ func TestScheduleManualAccountDelayDefault(t *testing.T) {
 	}
 	if c2.Schedule.ManualAccountDelayDur != 0 {
 		t.Errorf("显式 0 应关闭手动间隔：%v", c2.Schedule.ManualAccountDelayDur)
+	}
+	// 抖动的旧键名（*_seconds）与新的时长字符串写法：旧键应报未知，新键生效。
+	fp3 := filepath.Join(dir, "old-delay.json")
+	os.WriteFile(fp3, []byte(`{"schedule":{"account_delay_min_seconds":3,"account_delay_max_seconds":15}}`), 0o600)
+	c3, err := Load(fp3)
+	if err != nil {
+		t.Fatalf("旧键不应导致加载失败: %v", err)
+	}
+	if c3.Schedule.AccountDelayMinDur != 0 || c3.Schedule.AccountDelayMaxDur != 15*time.Second {
+		t.Errorf("旧键被忽略后应回落到新默认 0s/15s，实际 %v/%v",
+			c3.Schedule.AccountDelayMinDur, c3.Schedule.AccountDelayMaxDur)
+	}
+	fp4 := filepath.Join(dir, "new-delay.json")
+	os.WriteFile(fp4, []byte(`{"schedule":{"account_delay_min":"2s","account_delay_max":"8s"}}`), 0o600)
+	c4, err := Load(fp4)
+	if err != nil {
+		t.Fatalf("新键时长字符串应可用: %v", err)
+	}
+	if c4.Schedule.AccountDelayMinDur != 2*time.Second || c4.Schedule.AccountDelayMaxDur != 8*time.Second {
+		t.Errorf("新键未生效：%v/%v", c4.Schedule.AccountDelayMinDur, c4.Schedule.AccountDelayMaxDur)
 	}
 }
 
@@ -336,8 +364,8 @@ func TestScheduleRemovedAccountDelayKeysBecomeUnknown(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("旧键应被报为未知键（启动 WARN）：缺 %v（实际 %v）", want, c.UnknownKeys())
 	}
-	if c.Schedule.ManualAccountDelayDur != 60*time.Second {
-		t.Errorf("旧键被忽略后应回落到 60s，实际 %v", c.Schedule.ManualAccountDelayDur)
+	if c.Schedule.ManualAccountDelayDur != 15*time.Second {
+		t.Errorf("旧键被忽略后应回落到 15s，实际 %v", c.Schedule.ManualAccountDelayDur)
 	}
 }
 

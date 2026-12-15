@@ -42,10 +42,11 @@ type Schedule struct {
 	Timezone string `json:"timezone"`
 	// Location Timezone 的解析结果（不落盘），供 scheduler 直接用，避免每轮唤醒再解析。
 	Location *time.Location `json:"-"`
-	// AccountDelayMin/MaxSeconds 手动触发时的额外抖动（秒）：叠加在 manual_account_delay 上，
-	// 让手动批次不是等距直线。max=0 = 不加抖动；max>0 时同一时刻的多类任务还会串行执行。
-	AccountDelayMinSeconds int `json:"account_delay_min_seconds"`
-	AccountDelayMaxSeconds int `json:"account_delay_max_seconds"`
+	// AccountDelayMin/Max 手动触发时的额外抖动（时长字符串，如 "0s" / "15s"）：
+	// 叠加在 manual_account_delay 上，让手动批次不是等距直线。
+	// max=0 = 不加抖动；max>0 时同一时刻的多类任务还会串行执行。
+	AccountDelayMin string `json:"account_delay_min"`
+	AccountDelayMax string `json:"account_delay_max"`
 	// RandomDelayMinutes spreads each enabled daily slot within its scheduled
 	// hour. Zero preserves the exact-hour schedule; the supported maximum is 60.
 	RandomDelayMinutes int `json:"random_delay_minutes"`
@@ -64,7 +65,7 @@ type Schedule struct {
 
 	// ── 遍历节奏（时长字符串；"0" = 关闭/不等）────────────────────────────
 	// 这些以前硬编码在 internal/scheduler 里，现在统一由 config.default.json 提供。
-	// ManualAccountDelay 手动触发时的账号间隔（默认 60s）：只有**手动**链路
+	// ManualAccountDelay 手动触发时的账号间隔（默认 15s）：只有**手动**链路
 	// （后台「一键签到」/「一键猫猫旅行」/ `wp activity` / 手动保活）才按它逐号间隔；
 	// 定时链路不用这一项——它靠 schedule.spread_window 把一批账号均匀摊开。
 	ManualAccountDelay string `json:"manual_account_delay"`
@@ -79,6 +80,8 @@ type Schedule struct {
 	CheckinRetryDelays []string `json:"checkin_retry_delays"`
 
 	// 以下为解析结果（json:"-"），供 scheduler 直接使用。
+	AccountDelayMinDur        time.Duration   `json:"-"`
+	AccountDelayMaxDur        time.Duration   `json:"-"`
 	ManualAccountDelayDur     time.Duration   `json:"-"`
 	CheckinRefreshSkewDur     time.Duration   `json:"-"`
 	BalanceRefreshIntervalDur time.Duration   `json:"-"`
@@ -268,10 +271,6 @@ func (s *Schedule) schedulePairs() []struct {
 //
 // 「禁用」一律走 *_enabled=false，与空值语义互不混淆（空数组/缺省 = 回落默认）。
 func (s *Schedule) Normalize() error {
-	if s.AccountDelayMinSeconds < 0 || s.AccountDelayMaxSeconds > 600 ||
-		s.AccountDelayMaxSeconds < s.AccountDelayMinSeconds {
-		return fmt.Errorf("schedule account delays require 0 <= min <= max <= 600 seconds")
-	}
 	if s.RandomDelayMinutes < 0 || s.RandomDelayMinutes > 60 {
 		return fmt.Errorf("schedule.random_delay_minutes must be between 0 and 60")
 	}
@@ -302,6 +301,8 @@ func (s *Schedule) Normalize() error {
 		raw string
 		out *time.Duration
 	}{
+		{"account_delay_min", s.AccountDelayMin, &s.AccountDelayMinDur},
+		{"account_delay_max", s.AccountDelayMax, &s.AccountDelayMaxDur},
 		{"manual_account_delay", s.ManualAccountDelay, &s.ManualAccountDelayDur},
 		{"checkin_refresh_skew", s.CheckinRefreshSkew, &s.CheckinRefreshSkewDur},
 		{"balance_refresh_interval", s.BalanceRefreshInterval, &s.BalanceRefreshIntervalDur},
@@ -320,6 +321,11 @@ func (s *Schedule) Normalize() error {
 			return fmt.Errorf("schedule.%s: 不能为负（关闭请写 0）", d.key)
 		}
 		*d.out = v
+	}
+	// 手动抖动区间：min 不能大于 max（与 intra_request_jitter 同口径，加载期报错）。
+	if s.AccountDelayMaxDur < s.AccountDelayMinDur {
+		return fmt.Errorf("schedule.account_delay_max(%s) 不能小于 account_delay_min(%s)",
+			s.AccountDelayMaxDur, s.AccountDelayMinDur)
 	}
 	// 余额定期刷新太密会把上游 billing 打成扫描器：允许关闭（0），但开着时至少 5m。
 	if s.BalanceRefreshIntervalDur > 0 && s.BalanceRefreshIntervalDur < 5*time.Minute {

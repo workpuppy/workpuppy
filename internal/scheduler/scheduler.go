@@ -22,12 +22,15 @@ import (
 // 任务开关用「禁用」命名而非「启用」：零值 Config 即六类任务都启用（时点回落默认），
 // 与引入开关前的行为逐字一致（老调用方/老测试无需改动）。
 type Config struct {
-	AccountDelayMinSeconds int // scheduled accounts only; zero range keeps existing pacing
-	AccountDelayMaxSeconds int
-	RandomDelayMinutes     int    // 0 = exact hours; 1..60 = randomized slot offset
-	RandomDelaySeed        string // private stable deployment identity; never logged
-	Pool                   *pool.Pool
-	Upstream               *upstream.Client
+	// AccountDelayMin / AccountDelayMax 手动触发时叠加在 manual_account_delay 上的
+	// 随机抖动区间（时间量，来源 schedule.account_delay_min/max）。
+	// Max<=0 = 不加抖动；Max>0 还会让同一时刻的多类任务串行执行。
+	AccountDelayMin    time.Duration
+	AccountDelayMax    time.Duration
+	RandomDelayMinutes int    // 0 = exact hours; 1..60 = randomized slot offset
+	RandomDelaySeed    string // private stable deployment identity; never logged
+	Pool               *pool.Pool
+	Upstream           *upstream.Client
 	// 六类任务的执行时刻：**自 00:00 起的分钟数**（0..1439，升序）。
 	// 例：09:30 → 570、21:00 → 1260。由 internal/config 解析 "HH:MM" 后填入，
 	// 调度器内部只用分钟数（避免每轮唤醒都解析字符串）。
@@ -450,11 +453,11 @@ func (s *Scheduler) Run(ctx context.Context) {
 // runBatch 并行派发一批任务（同一唤醒时刻的多类任务），等全部完成返回。
 // 供 Run 主循环与测试使用；ctx 取消时由各任务内部的 sleepCtx 快速收尾。
 //
-// account_delay_max_seconds>0 时改为**串行**：两批并发会在同一时间窗内对同一批账号
+// account_delay_max>0 时改为**串行**：两批并发会在同一时间窗内对同一批账号
 // 各打一轮请求，把「账号之间摊开」的效果抵消掉。这一项现在只剩"同刻任务串行化"语义
 // （逐号间隔只在手动链路用 manual_account_delay，见 spread.go）。
 func (s *Scheduler) runBatch(ctx context.Context, kinds []taskKind) {
-	if s.cfg.AccountDelayMaxSeconds > 0 {
+	if s.cfg.AccountDelayMax > 0 {
 		for _, kind := range kinds {
 			if ctx.Err() != nil {
 				return

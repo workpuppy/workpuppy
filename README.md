@@ -319,7 +319,7 @@ key 明文保存在 `data/access-keys.json`（0600），升级/重启都不会�
 |---|---|---|
 | `activity_report_count` | `5` | 每次活跃上报连发多少条（领猫前置需 5 次对话） |
 | `spread_window` | `"30m"` | **仅定时任务**：把一批账号**均匀摊开**在 `[时点, 时点+窗口)` 内——窗口切成 N 个等宽桶，每个账号在自己桶里随机取一点（覆盖均匀、间隔不固定）。`"0"` = 到点立即执行 |
-| `manual_account_delay` | `"60s"` | **仅手动触发**：第 1 个账号立即执行，之后每号间隔这么久（叠加下面的抖动）。定时任务不用它 |
+| `manual_account_delay` | `"15s"` | **仅手动触发**：第 1 个账号立即执行，之后每号间隔这么久（叠加下面的抖动）。定时任务不用它 |
 | `intra_request_jitter_min` | `"10s"` | **同一账号**相邻请求之间的随机间隔下限（签到「刷新 → 签到 → 查余额」等） |
 | `intra_request_jitter_max` | `"30s"` | 上述间隔上限（`min > max` 加载期报错；两者都 `0` = 关闭） |
 | `random_delay_minutes` | `0` | **整批起点**在小时内的小幅抖动（0–60 分钟）；与 `spread_window` 之和不得超过 1 小时（加载期校验） |
@@ -328,8 +328,8 @@ key 明文保存在 `data/access-keys.json`（0600），升级/重启都不会�
 | `checkin_refresh_skew` | `"10m"` | 签到前多久判定 token 将过期并预刷新 |
 | `wakeup_grace` | `"5s"` | 睡眠唤醒后、补跑错过的槽位前的网络宽限 |
 | `catchup_window` | `"24h"` | 补跑窗口：早于 `now-窗口` 的槽位不再补跑（关机几天不重放） |
-| `account_delay_min_seconds` | `3` | **手动**抖动下限（秒），叠加在 `manual_account_delay` 上 |
-| `account_delay_max_seconds` | `15` | **手动**抖动上限（秒）；`>0` 时同时把同一时刻的多类任务（如签到+旅行）串行化 |
+| `account_delay_min` | `"0s"` | **手动**抖动下限（时长字符串），叠加在 `manual_account_delay` 上 |
+| `account_delay_max` | `"15s"` | **手动**抖动上限（时长字符串）；`>0` 时同时把同一时刻的多类任务（如签到+旅行）串行化 |
 
 ### `admin` —— 管理面
 
@@ -642,7 +642,7 @@ export WP_ADMIN_PASSWORD='你在页面初始化时设置的密码'
 |---|---|---|
 | 整批起点 | `random_delay_minutes` | 整批在小时内的小幅偏移（可选；与摊开窗口之和 ≤ 1 小时） |
 | 账号之间（定时） | `spread_window`（默认 30m） | **分桶随机**：窗口切成 N 等份，每个账号在自己那格内随机取点；按时刻升序执行，账号与格子的对应关系再洗牌。`0` = 到点立即执行 |
-| 账号之间（手动） | `manual_account_delay`（默认 60s）+ `account_delay_min/max_seconds`（3–15s 抖动） | 手动触发时逐号间隔；第 1 个立即执行 |
+| 账号之间（手动） | `manual_account_delay`（默认 15s）+ `account_delay_min/max`（默认 0s–15s 抖动） | 手动触发时逐号间隔；第 1 个立即执行 |
 | 账号之内 | `intra_request_jitter_min/max`（默认 10s–30s） | 同一账号的连续请求之间随机等待（签到「刷新 → 签到 → 查余额」等） |
 
 - **定时与手动分流**：定时只摊开（不逐号等待）；手动不摊开（按固定间隔逐号）。

@@ -50,7 +50,7 @@ func Configure(o Options) {
 	}
 }
 
-// manualAccountDelay 手动触发时相邻账号的间隔（默认 60s，来自 config.default.json）。
+// manualAccountDelay 手动触发时相邻账号的间隔（默认 15s，来自 config.default.json）。
 //
 // 只作用于**手动**链路（后台「一键签到」/「一键猫猫旅行」/ `wp activity` / 手动保活）；
 // 定时链路不用它——定时靠 schedule.spread_window 把一批账号均匀摊开（见 spread.go）。

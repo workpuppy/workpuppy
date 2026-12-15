@@ -10,20 +10,23 @@ import (
 
 type scheduledAccountKey struct{}
 
-// manualGap 手动触发时相邻账号的间隔：基线 manual_account_delay（默认 60s），
-// 若配了 account_delay_min/max_seconds（默认 3~15s）再叠加一段随机抖动，
+// manualGap 手动触发时相邻账号的间隔：基线 manual_account_delay（默认 15s），
+// 若配了 account_delay_min/max（默认 0s~15s）再叠加一段随机抖动，
 // 让手动批次也不是一条等距直线。定时链路不走这里（它用 spread_window 分桶摊开）。
 func (s *Scheduler) manualGap() time.Duration {
 	base := manualAccountDelay
-	if s == nil || s.cfg.AccountDelayMaxSeconds <= 0 {
+	if s == nil || s.cfg.AccountDelayMax <= 0 {
 		return base
 	}
-	lo, hi := s.cfg.AccountDelayMinSeconds, s.cfg.AccountDelayMaxSeconds
-	if lo < 0 || hi < lo || hi > 600 {
+	lo, hi := s.cfg.AccountDelayMin, s.cfg.AccountDelayMax
+	if lo < 0 || hi < lo {
 		return base
 	}
-	seconds := lo + rand.Intn(hi-lo+1)
-	return base + time.Duration(seconds)*time.Second
+	extra := lo
+	if span := int64(hi - lo); span > 0 {
+		extra += time.Duration(rand.Int63n(span + 1))
+	}
+	return base + extra
 }
 
 // scheduledSlot 由稳定私钥派生出「这个时点的随机偏移」：同一时点在重启后仍是同一

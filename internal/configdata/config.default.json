@@ -47,7 +47,7 @@
     "intra_request_jitter_min": "10s",
     "intra_request_jitter_max": "30s",
     "random_delay_minutes": 0,
-    "manual_account_delay": "60s",
+    "manual_account_delay": "15s",
     "balance_refresh_interval": "30m",
     "checkin_retry_delays": [
       "5s",
@@ -57,8 +57,8 @@
     "checkin_refresh_skew": "10m",
     "wakeup_grace": "5s",
     "catchup_window": "24h",
-    "account_delay_min_seconds": 3,
-    "account_delay_max_seconds": 15
+    "account_delay_min": "0s",
+    "account_delay_max": "15s"
   },
   "admin": {
     "enabled": false,

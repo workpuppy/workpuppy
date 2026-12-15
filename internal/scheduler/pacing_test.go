@@ -8,8 +8,12 @@ import (
 // 包级节奏的**初始值必须来自 config.default.json**（不是散落的字面量）。
 func TestPacingDefaultsComeFromDefaultConfig(t *testing.T) {
 	d := schedDefaults()
-	if d.ManualAccountDelayDur != 60*time.Second {
-		t.Errorf("manual_account_delay=%v want 60s（应来自 config.default.json）", d.ManualAccountDelayDur)
+	if d.ManualAccountDelayDur != 15*time.Second {
+		t.Errorf("manual_account_delay=%v want 15s（应来自 config.default.json）", d.ManualAccountDelayDur)
+	}
+	if d.AccountDelayMinDur != 0 || d.AccountDelayMaxDur != 15*time.Second {
+		t.Errorf("account_delay_min/max=%v/%v want 0s/15s（应来自 config.default.json）",
+			d.AccountDelayMinDur, d.AccountDelayMaxDur)
 	}
 	if d.CheckinRefreshSkewDur != 10*time.Minute || d.WakeupGraceDur != 5*time.Second {
 		t.Errorf("refresh skew / wakeup grace=%v/%v want 10m/5s",

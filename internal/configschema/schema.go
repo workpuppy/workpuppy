@@ -240,12 +240,10 @@ var fields = []Field{
 	{Path: "schedule.checkin_refresh_skew", Group: "schedule", Label: "签到前刷新提前量", Kind: KindDuration, Restart: true},
 	{Path: "schedule.wakeup_grace", Group: "schedule", Label: "迟到唤醒宽限", Kind: KindDuration, Restart: true},
 	{Path: "schedule.catchup_window", Group: "schedule", Label: "补跑窗口", Kind: KindDuration, Restart: true},
-	{Path: "schedule.account_delay_min_seconds", Group: "schedule", Label: "手动抖动下限", Kind: KindInt,
-		Min: f64(0), Max: f64(600), Unit: "秒", Restart: true,
-		Hint: "叠加在「手动账号间隔」上的随机抖动下限。"},
-	{Path: "schedule.account_delay_max_seconds", Group: "schedule", Label: "手动抖动上限", Kind: KindInt,
-		Min: f64(0), Max: f64(600), Unit: "秒", Restart: true,
-		Hint: "0 = 不加抖动；>0 还会让同一时刻的多类任务（如签到+旅行）串行执行。"},
+	{Path: "schedule.account_delay_min", Group: "schedule", Label: "手动抖动下限", Kind: KindDuration, Restart: true,
+		Hint: "叠加在「手动账号间隔」上的随机抖动下限（如 0s）。"},
+	{Path: "schedule.account_delay_max", Group: "schedule", Label: "手动抖动上限", Kind: KindDuration, Restart: true,
+		Hint: "0s = 不加抖动；>0 还会让同一时刻的多类任务（如签到+旅行）串行执行。"},
 
 	// ── 状态、缓存与落盘 ──────────────────────────────────────────
 	{Path: "state.flush_interval", Group: "state", Label: "关键状态落盘间隔", Kind: KindDuration, Restart: true},
