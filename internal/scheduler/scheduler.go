@@ -117,9 +117,24 @@ type Scheduler struct {
 	// checkinMu 串行化签到：定时入口与手动触发互斥，避免同一时刻重复打上游签到接口。
 	checkinMu sync.Mutex
 
-	// travelMu 串行化旅行巡检：定时时点 / 手动「一键猫猫旅行」/ 启动补跑三条入口
+	// travelMu 串行化整批旅行巡检：定时时点 / 手动「一键猫猫旅行」/ 启动补跑三条入口
 	// 可能在启动瞬间撞车（见 runTravelSubset）。撞车的后来者直接放弃，不重复 depart。
+	// 单账号手动旅行不抢这把全局锁：整批可能正在别的账号上耗时很久，不该连坐；
+	// 同一账号的互斥由 travelInFlight 精确到 UID（批量与单号共用）。
 	travelMu sync.Mutex
+
+	// travelInFlight 账号级旅行占位：uid → 正在执行。由 mu 保护。
+	// 为什么需要它：travelMu 只管「整批之间不并发」；放开单号后，必须阻止同一账号
+	// 被整批与单号同时推进（重复 depart/claim），同时允许不同账号各走各的。
+	travelInFlight map[string]bool
+
+	// travelTouch 单账号旅行完成序号（只增不减），travelTouchedAt 记录每个 UID 最近
+	// 一次单号完成时的序号；二者都由 mu 保护。
+	// 为什么还要它：整批拿到目标列表后要跑很久，期间单号可能已经替某个尚未轮到的
+	// 账号推进过；仅看在途位会在单号结束后放行整批再次处理同一账号。整批开始时
+	// 记下基准序号，轮到某号时发现它的完成序号晚于基准就跳过本轮。
+	travelTouch     uint64
+	travelTouchedAt map[string]uint64
 }
 
 // New 构建。
@@ -147,7 +162,8 @@ func New(cfg Config) *Scheduler {
 		cfg.ActivityReportCount = 1
 	}
 	return &Scheduler{cfg: cfg, adoptTried: make(map[string]string), rewardClaimed: make(map[string]string),
-		activityReported: make(map[string]string)}
+		activityReported: make(map[string]string), travelInFlight: make(map[string]bool),
+		travelTouchedAt: make(map[string]uint64)}
 }
 
 // checkinRefreshSkew 签到前判定"token 是否临近过期"的时间窗口（10 分钟）。
@@ -176,8 +192,9 @@ type CheckinOutcome struct {
 // ErrBusy 已有一次签到正在执行（手动入口与定时撞车）。
 var ErrBusy = errors.New("checkin already running")
 
-// ErrTravelBusy 已有一趟猫猫旅行巡检正在执行（手动入口与定时/补跑撞车）。
-var ErrTravelBusy = errors.New("travel already running")
+// ErrTravelBusy 目标账号的猫猫旅行正在执行（定时/一键整批恰好正在处理这个号，
+// 或另一个单账号请求尚未结束）。别的账号在跑不属于忙碌。
+var ErrTravelBusy = errors.New("account travel already running")
 
 // ErrAccountNotFound 指定 UID 不在池内（例如刚被删除，或弹窗打开后账号离池）。
 // 账号不存在与「在池但被跳过」必须区分：前者是调用目标失效，后者仍要返回跳过原因。

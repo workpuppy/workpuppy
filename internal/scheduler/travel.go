@@ -85,16 +85,14 @@ func (s *Scheduler) RunTravelNow() {
 
 // TravelAccount 单账号同步旅行巡检：只推进弹窗对应的这个账号，返回本次真实结果。
 //
-// 与一键旅行共用 travelOne 状态机与 travelMu：定时巡检/一键正在跑时返回 ErrTravelBusy，
-// 不排队、不并发重复请求。与全量的区别只在范围（一个 UID）和「同步等结果」——
+// 与一键旅行共用 travelOne 状态机；并发保护精确到 UID（travelInFlight）而不是整把
+// travelMu：整批巡检可能因账号间隔/摊开窗口持续很久，正在处理别的号时不应阻止本号。
+// 只有「这个号正在被整批或另一个单号请求处理」才返回 ErrTravelBusy——此时它很可能
+// 马上就会被领养/派出/领奖，提示稍后重试即可，绝不同时向同一账号发重复写请求。
 // 账号间等待对单账号无意义；账号内的随机请求间隔、领养前置、防抖及「一次最多一步」
 // 全部保持原语义。不满足参与条件的账号也同步返回 skipped + 原因，不发起上游调用。
 func (s *Scheduler) TravelAccount(uid string) (TravelOutcome, error) {
 	var zero TravelOutcome
-	if !s.travelMu.TryLock() {
-		return zero, ErrTravelBusy
-	}
-	defer s.travelMu.Unlock()
 	if s.cfg.Pool == nil {
 		return zero, ErrAccountNotFound
 	}
@@ -123,8 +121,73 @@ func (s *Scheduler) TravelAccount(uid string) (TravelOutcome, error) {
 	if a.IsGlobal() {
 		return skip("国际版账号不支持猫猫旅行，未执行")
 	}
-	oc, _ = s.travelOne(context.Background(), a, false)
+	// 门控通过后才占位：禁用/凭证失效等本来就不发请求，不该被当成「任务正在跑」。
+	if !s.tryReserveTravel(uid) {
+		return zero, ErrTravelBusy
+	}
+	defer s.releaseManualTravel(uid)
+	oc, _ = s.travelOneState(context.Background(), a, false)
 	return oc, nil
+}
+
+// tryReserveTravel 尝试占用某账号的旅行在途位；已被占用返回 false。
+// 批量巡检和单账号入口都必须先拿到它，保证同一 UID 同时最多一个旅行状态机。
+func (s *Scheduler) tryReserveTravel(uid string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.travelInFlight == nil {
+		s.travelInFlight = make(map[string]bool)
+	}
+	if s.travelInFlight[uid] {
+		return false
+	}
+	s.travelInFlight[uid] = true
+	return true
+}
+
+func (s *Scheduler) releaseTravel(uid string) {
+	s.mu.Lock()
+	delete(s.travelInFlight, uid)
+	s.mu.Unlock()
+}
+
+// releaseManualTravel 单账号手动旅行结束时释放占位，并记下完成序号。
+// 删除占位与递增序号必须在同一临界区：整批巡检据此判断「本号刚被单号推进过」，
+// 若分成两步会留下已释放但尚未记账的窗口，导致整批在同一轮里重复处理。
+func (s *Scheduler) releaseManualTravel(uid string) {
+	s.mu.Lock()
+	delete(s.travelInFlight, uid)
+	s.travelTouch++
+	if s.travelTouchedAt == nil {
+		s.travelTouchedAt = make(map[string]uint64)
+	}
+	s.travelTouchedAt[uid] = s.travelTouch
+	s.mu.Unlock()
+}
+
+// travelBaseline 整批巡检启动时记下的单号完成基准序号。
+func (s *Scheduler) travelBaseline() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.travelTouch
+}
+
+// tryReserveBatchTravel 整批巡检尝试处理某号：这个号正被单号占用，或在本次整批
+// 启动之后已经被单号完整推进过，就跳过（交给单号的结果，不在同一轮重复请求）。
+func (s *Scheduler) tryReserveBatchTravel(uid string, baseline uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.travelInFlight[uid] {
+		return false
+	}
+	if s.travelTouchedAt[uid] > baseline {
+		return false
+	}
+	if s.travelInFlight == nil {
+		s.travelInFlight = make(map[string]bool)
+	}
+	s.travelInFlight[uid] = true
+	return true
 }
 
 // runTravel 旅行巡检遍历，随 ctx 取消立即退出。
@@ -161,16 +224,19 @@ func (s *Scheduler) travelTargets() []*auth.Auth {
 // 两步都追平，而不是干等到明天）。定时/手动链路保持 false——它们后面还有时点兜着，
 // 不必在一次巡检里连做两个动作。
 //
-// travelMu 串行化：同一时刻只允许一趟巡检在跑。定时时点、手动「一键猫猫旅行」、
+// travelMu 串行化整批巡检：同一时刻只允许一趟批量在跑。定时时点、手动「一键猫猫旅行」、
 // 启动补跑三条入口可能在启动瞬间撞在一起（例如恰好在 09:30 重启），两趟并发
 // 会对同一账号各查一次状态、然后各自 depart 一次（重复写操作）。撞车时后来的
 // 那趟直接放弃——前一趟做的是同样的事，不会漏。
+// 单账号手动旅行不再被这把整批锁挡住；同账号互斥由每个账号的 travelInFlight 负责。
 func (s *Scheduler) runTravelSubset(ctx context.Context, targets []*auth.Auth, catchUp bool) {
 	if !s.travelMu.TryLock() {
 		log.Printf("travel: 已有一趟巡检在跑，本轮跳过（%d 个账号交给那一趟）", len(targets))
 		return
 	}
 	defer s.travelMu.Unlock()
+	// 基准必须在拿到整批锁之后取：此后单号完成的账号都晚于基准，本轮不再重复处理。
+	batchBaseline := s.travelBaseline()
 
 	pacer := s.newAccountPacer(ctx, taskTravel, len(targets))
 	if pacer.Active() {
@@ -180,13 +246,27 @@ func (s *Scheduler) runTravelSubset(ctx context.Context, targets []*auth.Auth, c
 		if !pacer.Wait(k) {
 			return // 优雅停机：剩余账号下轮再巡
 		}
-		if _, keepGoing := s.travelOne(ctx, targets[idx], catchUp); !keepGoing {
+		if _, keepGoing := s.travelOne(ctx, targets[idx], catchUp, batchBaseline); !keepGoing {
 			return // ctx 取消：本号已打完在途请求，剩余账号下轮再巡
 		}
 	}
 }
 
-// travelOne 单账号单趟状态机：查有无猫 + 查状态 + 最多一个动作，不轮询不等待。
+// travelOne 供整批巡检逐号调用：先占用该账号的在途位，再做状态机。
+// 若这个号正由单账号请求处理，或本次整批启动后单号已经完整推进过这个号，就跳过它
+// 继续后面的账号——对方已经/正在做同样的事，不重复查状态、领奖、领养或派出；也不写
+// 猫猫快照，避免用旧快照覆盖单号刚写入的结果。baseline 是整批启动时的完成基准序号。
+func (s *Scheduler) travelOne(ctx context.Context, a *auth.Auth, catchUp bool, baseline uint64) (TravelOutcome, bool) {
+	if !s.tryReserveBatchTravel(a.UID, baseline) {
+		log.Printf("travel %s: skip (该账号正在由单账号操作处理，或本轮已由单账号推进)", logfmt.Label(a.UID, a.Nickname))
+		return TravelOutcome{UID: a.UID, Nickname: a.Nickname, Status: TravelSkipped, Detail: "该账号的猫猫旅行正在进行中"}, true
+	}
+	defer s.releaseTravel(a.UID)
+	return s.travelOneState(ctx, a, catchUp)
+}
+
+// travelOneState 单账号单趟状态机：查有无猫 + 查状态 + 最多一个动作，不轮询不等待。
+// 调用方必须已经通过 tryReserveTravel 占用本 UID 的 travelInFlight。
 //
 // 账号内的请求（buddy-info → [领养前置上报] → travel/status → 派出/领奖）之间隔一个
 // 0.5~3s 的随机间隔（s.intraJitter）：同一账号同一秒连打多个请求本身就是机器特征。
@@ -197,7 +277,7 @@ func (s *Scheduler) runTravelSubset(ctx context.Context, targets []*auth.Auth, c
 //
 // 顺带把"这次看到什么"记进池（pool.CatState）：账号页的猫猫列读这份快照，
 // 不额外打上游（上游没有批量查猫接口）。记录失败不影响巡检本身。
-func (s *Scheduler) travelOne(ctx context.Context, a *auth.Auth, catchUp bool) (TravelOutcome, bool) {
+func (s *Scheduler) travelOneState(ctx context.Context, a *auth.Auth, catchUp bool) (TravelOutcome, bool) {
 	oc := TravelOutcome{UID: a.UID, Nickname: a.Nickname}
 	failed := func(detail string, keepGoing bool) (TravelOutcome, bool) {
 		oc.Status, oc.Detail = TravelFailed, detail

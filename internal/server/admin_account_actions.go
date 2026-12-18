@@ -111,7 +111,7 @@ func (h *Handler) adminAccountTravel(w http.ResponseWriter, r *http.Request) {
 	oc, err := h.cfg.Scheduler.TravelAccount(uid)
 	switch {
 	case errors.Is(err, scheduler.ErrTravelBusy):
-		writeOpenAIError(w, http.StatusConflict, "busy", "已有猫猫旅行任务正在执行，请稍后再试")
+		writeOpenAIError(w, http.StatusConflict, "busy", "该账号的猫猫旅行正在进行中，请稍后重试")
 	case errors.Is(err, scheduler.ErrAccountNotFound):
 		writeOpenAIError(w, http.StatusNotFound, "not_found", "account not found: "+uid)
 	case err != nil:

@@ -407,7 +407,7 @@ func TestAccountDetailSingleActionsWiring(t *testing.T) {
 	for _, want := range []string{
 		"'账号明细 · ' + uid", "renderCreditModalChrome", "syncCreditActionButtons",
 		"checkinOutcomeText", "travelOutcomeText", "refreshCreditAccountView", "runCreditAccountAction",
-		"state.creditAction = { uid, kind }", "已有签到任务正在执行", "已有猫猫旅行任务正在执行",
+		"state.creditAction = { uid, kind }", "已有签到任务正在执行", "该账号的猫猫旅行正在进行中，请稍后重试",
 		"const suffix = isCheckin ? '/checkin' : '/travel'", "await refreshCreditAccountView(uid)",
 		"/admin/credit-daily?days=30",
 	} {

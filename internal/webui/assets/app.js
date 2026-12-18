@@ -897,7 +897,7 @@ async function runCreditAccountAction(kind) {
   } catch (e) {
     let msg = String(e.message || e);
     if (e.status === 409) {
-      msg = isCheckin ? '已有签到任务正在执行，请稍后再试' : '已有猫猫旅行任务正在执行，请稍后再试';
+      msg = isCheckin ? '已有签到任务正在执行，请稍后再试' : '该账号的猫猫旅行正在进行中，请稍后重试';
     } else if (e.status === 404) {
       msg = '账号不存在或已被移除';
     } else if (e.status === 501) {

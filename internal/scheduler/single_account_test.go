@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -132,8 +133,9 @@ func TestTravelAccountOutcomes(t *testing.T) {
 	}
 }
 
-// TestTravelAccountScopesOneAndReportsFailure 单账号只请求该号；上游失败不 panic，
-// 同步返回 fail 原因；未知 UID 与撞上在跑巡检分别返回 ErrAccountNotFound / ErrTravelBusy。
+// TestTravelAccountScopesOneAndReportsFailure 单账号只请求该号；整批锁被别的号占着
+// 不应连坐（仍可处理本号）；只有本号自己已有在跑旅行才回 ErrTravelBusy；上游失败
+// 同步返回 fail 原因。
 func TestTravelAccountScopesOneAndReportsFailure(t *testing.T) {
 	fastTravel(t)
 	stub := &travelStub{
@@ -157,14 +159,32 @@ func TestTravelAccountScopesOneAndReportsFailure(t *testing.T) {
 	if _, err := s.TravelAccount("missing"); !errors.Is(err, ErrAccountNotFound) {
 		t.Errorf("missing err=%v want ErrAccountNotFound", err)
 	}
+	// 回归：整批巡检（一键/定时/启动补跑）持有 travelMu，可能正忙于别的账号很久；
+	// 本号没有被占位时，单账号按钮必须照常工作，不能误报「任务正在执行」。
 	s.travelMu.Lock()
-	_, err = s.TravelAccount("u1")
+	out, err = s.TravelAccount("u1")
 	s.travelMu.Unlock()
+	if err != nil || out.Status != TravelDeparted {
+		t.Fatalf("整批锁持有但本号空闲时应照常推进: out=%+v err=%v", out, err)
+	}
+	if stub.infoCalls.Load() != 2 || stub.departCalls.Load() != 2 {
+		t.Errorf("u1 应独立完成一次巡检，info=%d depart=%d want 2/2", stub.infoCalls.Load(), stub.departCalls.Load())
+	}
+	if cat, ok := p.CatOf("u1"); !ok || cat.State != "traveling" {
+		t.Errorf("u1 snapshot=%+v ok=%v want traveling", cat, ok)
+	}
+
+	// 只有这个 UID 自己正被另一条旅行状态机处理时才忙，且不得再打上游。
+	if !s.tryReserveTravel("u1") {
+		t.Fatal("u1 应能被测试占位")
+	}
+	_, err = s.TravelAccount("u1")
+	s.releaseTravel("u1")
 	if !errors.Is(err, ErrTravelBusy) {
 		t.Errorf("busy err=%v want ErrTravelBusy", err)
 	}
-	if stub.infoCalls.Load() != 1 {
-		t.Errorf("忙碌时不应发请求，info=%d want 1", stub.infoCalls.Load())
+	if stub.infoCalls.Load() != 2 {
+		t.Errorf("本号忙碌时不应发请求，info=%d want 2", stub.infoCalls.Load())
 	}
 
 	// 上游查询直接失败：回执 status=fail，snapshot 仍写 error 供列表展示。
@@ -179,6 +199,134 @@ func TestTravelAccountScopesOneAndReportsFailure(t *testing.T) {
 	}
 	if cat, ok := p2.CatOf("u1"); !ok || cat.State != "error" {
 		t.Errorf("cat=%+v ok=%v want error snapshot", cat, ok)
+	}
+}
+
+// TestBatchTravelSkipsAccountInFlight 单账号正在处理 u1 时，整批巡检仍可继续处理 u2，
+// 但必须跳过 u1：同账号不重复查状态/领养/派出，也不覆盖单号正在写的结果；单号结束后
+// 占位释放，后续批次可正常接管。
+func TestBatchTravelSkipsAccountInFlight(t *testing.T) {
+	fastTravel(t)
+	stub := &travelStub{
+		buddy: `{"id":7,"name":"档案喵"}`,
+		state: `{"state":"idle","daily_limit_reached":false}`,
+	}
+	srv := stub.server()
+	defer srv.Close()
+	s, p := newTravelScheduler(t, srv, "u1", "u2")
+	if !s.tryReserveTravel("u1") {
+		t.Fatal("u1 应能被测试占位（模拟单账号状态机正在跑）")
+	}
+
+	s.RunTravelNow()
+
+	if stub.infoCalls.Load() != 1 || stub.departCalls.Load() != 1 {
+		t.Errorf("整批应跳过占位中的 u1、只处理 u2：info=%d depart=%d want 1/1", stub.infoCalls.Load(), stub.departCalls.Load())
+	}
+	if _, ok := p.CatOf("u1"); ok {
+		t.Error("整批跳过 u1 时不应覆盖其猫猫快照")
+	}
+	if cat, ok := p.CatOf("u2"); !ok || cat.State != "traveling" || cat.Detail != "已派出" {
+		t.Errorf("u2 应照常派出: cat=%+v ok=%v", cat, ok)
+	}
+
+	s.releaseTravel("u1")
+	s.RunTravelNow()
+	if stub.infoCalls.Load() != 3 {
+		t.Errorf("占位释放后整批应重新覆盖 u1 与 u2：info=%d want 3", stub.infoCalls.Load())
+	}
+	if cat, ok := p.CatOf("u1"); !ok || cat.State != "traveling" {
+		t.Errorf("释放后 u1 应被正常处理: cat=%+v ok=%v", cat, ok)
+	}
+}
+
+// TestTravelAccountRunsWhileBatchBusyOnOtherAccount 复现用户现场：整批巡检（一键/
+// 定时/启动补跑）正卡在账号 A 的慢请求上，整批锁一直持有；此时账号 B 仍未领养。
+// 单账号按钮必须能立刻独立推进 B，而不是被 A 拖住报「任务正在执行」；同时整批
+// 本轮稍后轮到 B 时必须跳过，不能把 B 再处理一遍。
+func TestTravelAccountRunsWhileBatchBusyOnOtherAccount(t *testing.T) {
+	fastTravel(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+
+	var u1Info, u2Info, u2Depart atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uid := r.Header.Get("X-User-Id")
+		switch r.URL.Path {
+		case "/activity/growth/buddy/info":
+			if uid == "u1" {
+				u1Info.Add(1)
+				startOnce.Do(func() { close(started) })
+				<-release
+			} else if uid == "u2" {
+				u2Info.Add(1)
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":{"buddy":{"id":7,"name":"档案喵"}}}`))
+		case "/activity/growth/buddy/travel/status":
+			_, _ = w.Write([]byte(`{"code":0,"data":{"state":"idle","daily_limit_reached":false}}`))
+		case "/activity/growth/buddy/travel/depart":
+			if uid == "u2" {
+				u2Depart.Add(1)
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":{}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	s, p := newTravelScheduler(t, srv, "u1", "u2")
+
+	batchDone := make(chan struct{})
+	go func() {
+		s.RunTravelNow()
+		close(batchDone)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("整批巡检未进入 u1 的请求")
+	}
+	// 此刻 travelMu 由整批持有，u1 被整批占位且在等待上游响应。
+
+	out, err := s.TravelAccount("u2")
+	if err != nil || out.Status != TravelDeparted || out.Detail != "已派出" {
+		t.Fatalf("整批忙于 u1 时，未领养的 u2 应能单号独立派出: out=%+v err=%v", out, err)
+	}
+	if u2Info.Load() != 1 || u2Depart.Load() != 1 {
+		t.Errorf("u2 应由单号各请求一次：info=%d depart=%d want 1/1", u2Info.Load(), u2Depart.Load())
+	}
+	if cat, ok := p.CatOf("u2"); !ok || cat.State != "traveling" {
+		t.Errorf("u2 应已有 traveling 快照: cat=%+v ok=%v", cat, ok)
+	}
+
+	// 正在处理的那个号（u1）才应该收到真实的忙碌提示；它当时仍然未领养（尚无快照）。
+	if _, ok := p.CatOf("u1"); ok {
+		t.Fatal("测试前提：u1 尚在请求中，不应已有猫猫快照")
+	}
+	if _, err := s.TravelAccount("u1"); !errors.Is(err, ErrTravelBusy) {
+		t.Errorf("u1 正被整批处理时应返回 ErrTravelBusy，实际 %v", err)
+	}
+	if u1Info.Load() != 1 {
+		t.Errorf("忙碌的 u1 不应再被单号重复请求，info=%d want 1", u1Info.Load())
+	}
+
+	unblock()
+	select {
+	case <-batchDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("释放上游后整批巡检未结束")
+	}
+	if u1Info.Load() != 1 {
+		t.Errorf("u1 整批只应查一次，info=%d want 1", u1Info.Load())
+	}
+	if cat, ok := p.CatOf("u1"); !ok || cat.State != "traveling" {
+		t.Errorf("整批应继续完成 u1 的派出: cat=%+v ok=%v", cat, ok)
+	}
+	if u2Info.Load() != 1 || u2Depart.Load() != 1 {
+		t.Errorf("整批稍后轮到 u2 时必须跳过已由单号推进的账号: info=%d depart=%d want 1/1", u2Info.Load(), u2Depart.Load())
 	}
 }
 
