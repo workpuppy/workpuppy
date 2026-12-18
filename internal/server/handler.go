@@ -83,7 +83,7 @@ type Config struct {
 
 	// Scheduler 后台调度器（签到/旅行/活跃/保活）。管理面的「立即签到」复用它，
 	// 从而共享它的单飞锁与「相邻账号间隔」节流——并发签到正是风控最敏感的特征。
-	// nil = 未接线（单账号签到仍可用，批量签到回 501）。
+	// nil = 未接线（批量与单账号签到/旅行都回 501）。
 	Scheduler *scheduler.Scheduler
 	// AuthDir auths 目录。扫码加号成功后账号文件落在这里（空 = 管理面不允许加号）。
 	AuthDir string
@@ -326,6 +326,10 @@ func NewHandler(cfg Config) *Handler {
 	h.mux.HandleFunc("GET /admin/accounts", h.withAdminAuth(h.adminAccounts))
 	h.mux.HandleFunc("GET /admin/accounts/{uid}", h.withAdminAuth(h.adminAccountDetail))
 	h.mux.HandleFunc("POST /admin/accounts/checkin", h.withAdminAuth(h.adminCheckinAll))
+	// 单账号动作：与一键版共用调度器状态机/防重入锁，同步返回这一号的结果。
+	// 账号明细弹窗的「签到 / 猫猫旅行」按钮走这两条（旧的 /revive 等未复活）。
+	h.mux.HandleFunc("POST /admin/accounts/{uid}/checkin", h.withAdminAuth(h.adminAccountCheckin))
+	h.mux.HandleFunc("POST /admin/accounts/{uid}/travel", h.withAdminAuth(h.adminAccountTravel))
 	h.mux.HandleFunc("POST /admin/auth/start", h.withAdminAuth(h.adminAuthStart))
 	h.mux.HandleFunc("GET /admin/auth/poll", h.withAdminAuth(h.adminAuthPoll))
 	// 二维码：扫码加号把 auth_url 渲成 PNG（前端 fetch 带凭据取 blob，见 app.js renderQR）。

@@ -24,6 +24,27 @@ const (
 	travelStateArrived   = "arrived"
 )
 
+// TravelStatus 单账号手动旅行的最终结果。对外只区分「真的推进了一步」「按规则跳过」
+// 「请求失败」，具体发生了什么由 Detail 给出一句可直接展示的中文说明。
+type TravelStatus string
+
+const (
+	TravelAdopted  TravelStatus = "adopted"  // 已发起领养
+	TravelDeparted TravelStatus = "departed" // 已派出
+	TravelClaimed  TravelStatus = "claimed"  // 已领奖
+	TravelSkipped  TravelStatus = "skipped"  // 未满足执行条件/今日进度已完成的正常跳过
+	TravelFailed   TravelStatus = "fail"     // 上游请求失败或结果未知
+)
+
+// TravelOutcome 单账号同步旅行巡检的回执（与批量巡检共用 travelOne 状态机）。
+type TravelOutcome struct {
+	UID      string       `json:"uid"`
+	Nickname string       `json:"nickname,omitempty"`
+	Status   TravelStatus `json:"status"`
+	Detail   string       `json:"detail,omitempty"`
+	Reward   int64        `json:"reward,omitempty"`
+}
+
 // activityReportGap 同一账号内连续上报之间的间隔：5 连发模拟同一会话多轮对话，
 // 秒发易触发风控，故 1.5s 一条。测试可置 0。
 var activityReportGap = 1500 * time.Millisecond
@@ -60,6 +81,50 @@ func travelDay(t time.Time) string {
 // 语义与引入前 time.Sleep 版一致）。
 func (s *Scheduler) RunTravelNow() {
 	s.runTravel(context.Background())
+}
+
+// TravelAccount 单账号同步旅行巡检：只推进弹窗对应的这个账号，返回本次真实结果。
+//
+// 与一键旅行共用 travelOne 状态机与 travelMu：定时巡检/一键正在跑时返回 ErrTravelBusy，
+// 不排队、不并发重复请求。与全量的区别只在范围（一个 UID）和「同步等结果」——
+// 账号间等待对单账号无意义；账号内的随机请求间隔、领养前置、防抖及「一次最多一步」
+// 全部保持原语义。不满足参与条件的账号也同步返回 skipped + 原因，不发起上游调用。
+func (s *Scheduler) TravelAccount(uid string) (TravelOutcome, error) {
+	var zero TravelOutcome
+	if !s.travelMu.TryLock() {
+		return zero, ErrTravelBusy
+	}
+	defer s.travelMu.Unlock()
+	if s.cfg.Pool == nil {
+		return zero, ErrAccountNotFound
+	}
+	st, ok := s.cfg.Pool.Status(uid)
+	if !ok {
+		return zero, ErrAccountNotFound
+	}
+	oc := TravelOutcome{UID: st.UID, Nickname: st.Nickname}
+	skip := func(reason string) (TravelOutcome, error) {
+		oc.Status, oc.Detail = TravelSkipped, reason
+		return oc, nil
+	}
+	if st.Disabled {
+		return skip("账号已禁用，未执行猫猫旅行")
+	}
+	if st.TokenInvalid {
+		return skip("凭证失效，未执行猫猫旅行")
+	}
+	if s.cfg.Pool.RiskPaused(uid) {
+		return skip("账号处于刷新风控暂停，未执行猫猫旅行")
+	}
+	a := s.cfg.Pool.AuthByUID(uid)
+	if a == nil || a.RefreshTokenValue() == "" {
+		return skip("没有可用凭证，未执行猫猫旅行")
+	}
+	if a.IsGlobal() {
+		return skip("国际版账号不支持猫猫旅行，未执行")
+	}
+	oc, _ = s.travelOne(context.Background(), a, false)
+	return oc, nil
 }
 
 // runTravel 旅行巡检遍历，随 ctx 取消立即退出。
@@ -115,7 +180,7 @@ func (s *Scheduler) runTravelSubset(ctx context.Context, targets []*auth.Auth, c
 		if !pacer.Wait(k) {
 			return // 优雅停机：剩余账号下轮再巡
 		}
-		if !s.travelOne(ctx, targets[idx], catchUp) {
+		if _, keepGoing := s.travelOne(ctx, targets[idx], catchUp); !keepGoing {
 			return // ctx 取消：本号已打完在途请求，剩余账号下轮再巡
 		}
 	}
@@ -125,18 +190,24 @@ func (s *Scheduler) runTravelSubset(ctx context.Context, targets []*auth.Auth, c
 //
 // 账号内的请求（buddy-info → [领养前置上报] → travel/status → 派出/领奖）之间隔一个
 // 0.5~3s 的随机间隔（s.intraJitter）：同一账号同一秒连打多个请求本身就是机器特征。
-// 返回 false 表示 ctx 取消，调用方应停止本轮遍历。
+// 第二个返回值 keepGoing=false 表示 ctx 取消，调用方应停止本轮遍历。第一个返回值是
+// 本号实际推进/跳过/失败的结构化回执，供单账号手动入口同步展示。
 //
 // catchUp=true（启动补跑）时允许在领奖之后补一次当日派出，见 runTravelSubset。
 //
 // 顺带把"这次看到什么"记进池（pool.CatState）：账号页的猫猫列读这份快照，
 // 不额外打上游（上游没有批量查猫接口）。记录失败不影响巡检本身。
-func (s *Scheduler) travelOne(ctx context.Context, a *auth.Auth, catchUp bool) bool {
+func (s *Scheduler) travelOne(ctx context.Context, a *auth.Auth, catchUp bool) (TravelOutcome, bool) {
+	oc := TravelOutcome{UID: a.UID, Nickname: a.Nickname}
+	failed := func(detail string, keepGoing bool) (TravelOutcome, bool) {
+		oc.Status, oc.Detail = TravelFailed, detail
+		return oc, keepGoing
+	}
 	buddy, err := s.cfg.Upstream.BuddyInfo(a)
 	if err != nil {
 		log.Printf("travel %s: buddy-info: %v", logfmt.Label(a.UID, a.Nickname), err)
 		s.recordCat(a, pool.CatState{State: "error", Detail: "buddy-info 查询失败"})
-		return true
+		return failed("查询猫猫信息失败", true)
 	}
 	if buddy == nil {
 		// 领养前置：上游 chat_5（5 次对话）必须先达成，否则 buddy/first 必然 400。
@@ -145,30 +216,42 @@ func (s *Scheduler) travelOne(ctx context.Context, a *auth.Auth, catchUp bool) b
 		ok, justSent := s.ensureActivityReported(ctx, a, "travel")
 		if !ok {
 			if ctx.Err() != nil {
-				return false // 优雅停机：剩余账号下轮再巡
+				return failed("操作已取消", false) // 优雅停机：剩余账号下轮再巡
 			}
-			s.recordCat(a, pool.CatState{State: "none", Detail: "领养前置对话量未达"})
-			return true // 上报没发满：本轮不领养（400 是必然结果，不必白打）
+			s.recordCat(a, pool.CatState{State: "none", Detail: "领养前置上报失败"})
+			return failed("领养前置上报失败，未发起领养", true) // 上报没发满：本轮不领养（400 是必然结果，不必白打）
 		}
 		if !s.intraJitter(ctx) {
-			return false
+			return failed("操作已取消", false)
 		}
 		// justSent=true 说明门槛刚达成，属新状态，豁免 adoptTried 当日防抖。
-		s.travelAdopt(a, justSent)
-		s.recordCat(a, pool.CatState{State: "none", Detail: "已发起领养"})
-		return true
+		res, detail := s.travelAdopt(a, justSent)
+		cat := pool.CatState{State: "none"}
+		switch res {
+		case adoptAccepted:
+			oc.Status, oc.Detail = TravelAdopted, detail
+			cat.Detail = "已发起领养"
+		case adoptThreshold, adoptAlreadyTried:
+			oc.Status, oc.Detail = TravelSkipped, detail
+			cat.Detail = detail
+		default:
+			oc.Status, oc.Detail = TravelFailed, detail
+			cat.Detail = "领养失败"
+		}
+		s.recordCat(a, cat)
+		return oc, true
 	}
 	if !s.intraJitter(ctx) {
-		return false
+		return failed("操作已取消", false)
 	}
 	ts, err := s.cfg.Upstream.TravelStatus(a)
 	if err != nil {
 		log.Printf("travel %s: status: %v", logfmt.Label(a.UID, a.Nickname), err)
 		s.recordCat(a, pool.CatState{State: "error", Buddy: buddy.Name, Detail: "travel/status 查询失败"})
-		return true
+		return failed("查询旅行状态失败", true)
 	}
 	if !s.intraJitter(ctx) {
-		return false
+		return failed("操作已取消", false)
 	}
 	cat := pool.CatState{
 		State:             ts.State,
@@ -180,6 +263,7 @@ func (s *Scheduler) travelOne(ctx context.Context, a *auth.Auth, catchUp bool) b
 	case travelStateArrived:
 		reward, claimed := s.travelClaim(a, ts)
 		if claimed {
+			oc.Status, oc.Reward = TravelClaimed, reward
 			// 领完奖猫就回到空闲：快照必须跟着变，否则列表会一直显示「可领 N」、
 			// 悬停提示却写「已领奖」——语义自相矛盾（真实反馈）。
 			cat.State = travelStateIdle
@@ -188,6 +272,7 @@ func (s *Scheduler) travelOne(ctx context.Context, a *auth.Auth, catchUp bool) b
 			if reward > 0 {
 				cat.Detail = "已领奖 +" + strconv.FormatInt(reward, 10)
 			}
+			oc.Detail = cat.Detail
 			// 启动补跑：本次重启可能正好跨过了「领奖」和「当日派出」两个步骤
 			// （例如 21:00 的时点被升级吃掉，21:05 才起来）。领完奖猫已回到空闲，
 			// 若今天还没派出过（daily_limit_reached 按自然日重置，昨天的行程到这里是
@@ -197,42 +282,49 @@ func (s *Scheduler) travelOne(ctx context.Context, a *auth.Auth, catchUp bool) b
 			if catchUp && !ts.DailyLimitReached {
 				if !s.intraJitter(ctx) {
 					s.recordCat(a, cat)
-					return false // ctx 取消：本号已领奖，派出留给下轮
+					return oc, false // ctx 取消：本号已领奖，派出留给下轮
 				}
 				if s.travelDepart(a, ts) {
 					cat.State = travelStateTraveling
 					cat.DailyLimitReached = true
 					cat.Detail += "，已补派出"
+					oc.Detail = cat.Detail
 				}
 			}
 		} else {
 			// 领奖没完成：保持 arrived，界面继续显示「可领 N」，但说明原因。
 			cat.Detail = "领奖未完成"
+			oc.Status, oc.Detail = TravelFailed, cat.Detail
 		}
 	case travelStateIdle:
 		if ts.DailyLimitReached {
 			cat.Detail = "今日已派出"
+			oc.Status, oc.Detail = TravelSkipped, cat.Detail
 		} else if s.travelDepart(a, ts) {
 			// 派出成功后猫就在路上：快照必须跟着变成 traveling，
 			// 否则账号页会一直显示「待派出」，与实际状态不符。
 			cat.State = travelStateTraveling
 			cat.DailyLimitReached = true
 			cat.Detail = "已派出"
+			oc.Status, oc.Detail = TravelDeparted, cat.Detail
 		} else {
 			cat.Detail = "派出失败"
+			oc.Status, oc.Detail = TravelFailed, cat.Detail
 		}
 	case travelStateTraveling:
 		log.Printf("travel %s: skip (traveling record=%d)", logfmt.Label(a.UID, a.Nickname), ts.RecordID)
 		cat.Detail = "旅行中"
+		oc.Status, oc.Detail = TravelSkipped, "旅行中，尚未到站"
 	default:
 		log.Printf("travel %s: skip (unknown state %q)", logfmt.Label(a.UID, a.Nickname), ts.State)
 		// 未知状态统一落到 error，界面显示「查询失败」+ 原始状态说明；
 		// 不要把上游的原始字符串直接透到徽章上（会显示英文状态码）。
 		cat.State = "error"
 		cat.Detail = "未知状态 " + ts.State
+		oc.Status, oc.Detail = TravelFailed, cat.Detail
 	}
 	s.recordCat(a, cat)
-	return true
+	return oc, true
 }
 
 // recordCat 把本号这次巡检看到的猫猫状态记进池（只读展示用，不做任何判定）。
@@ -274,10 +366,21 @@ func (s *Scheduler) travelClaim(a *auth.Auth, ts *upstream.TravelState) (int64, 
 	return reward, true
 }
 
+// adoptResult 内部领养结果：区分真的发起成功、门槛未达/当日已试的正常跳过、
+// 以及协议/领养接口的请求失败，供单账号回执说清「为什么没推进」。
+type adoptResult int
+
+const (
+	adoptFailed adoptResult = iota
+	adoptAccepted
+	adoptThreshold
+	adoptAlreadyTried
+)
+
 // travelAdopt 旅行巡检时领养。force=true 时豁免 adoptTriedToday 当日防抖
 // （本趟刚把 chat_5 前置上报补满，属"门槛刚达成"的新状态）。
-func (s *Scheduler) travelAdopt(a *auth.Auth, force bool) {
-	s.adoptBuddy(a, force)
+func (s *Scheduler) travelAdopt(a *auth.Auth, force bool) (adoptResult, string) {
+	return s.adoptBuddy(a, force)
 }
 
 // travelAdoptForce 活跃上报补满对话量后领养：豁免 adoptTriedToday 当日防抖。
@@ -302,23 +405,26 @@ func (s *Scheduler) travelAdoptForce(a *auth.Auth) {
 // adoptBuddy 无猫时领养：先同意协议（幂等）再 buddy/first。
 // conversation 门槛未达标（HTTP 400 first_buddy task not completed yet）属预期行为，
 // 记一次当日已试后静默跳过，不再重试。force=true 时豁免当日防抖（活跃上报补满对话量后重试）。
-func (s *Scheduler) adoptBuddy(a *auth.Auth, force bool) {
+func (s *Scheduler) adoptBuddy(a *auth.Auth, force bool) (adoptResult, string) {
 	if !force && s.adoptTriedToday(a.UID) {
-		return
+		return adoptAlreadyTried, "今日已尝试领养，本次未重复请求"
 	}
 	if err := s.cfg.Upstream.BuddyAgreement(a); err != nil {
 		log.Printf("travel %s: agreement: %v", logfmt.Label(a.UID, a.Nickname), err)
-		return
+		return adoptFailed, "同意领养协议失败，未发起领养"
 	}
 	err := s.cfg.Upstream.BuddyFirst(a)
 	switch {
 	case err == nil:
 		log.Printf("travel %s: adopt ok (+300 credits)", logfmt.Label(a.UID, a.Nickname))
+		return adoptAccepted, "已发起领养"
 	case upstream.IsBuddyTaskIncomplete(err):
 		s.markAdoptTried(a.UID)
 		log.Printf("travel %s: adopt skipped (conversation threshold not reached, retry tomorrow)", logfmt.Label(a.UID, a.Nickname))
+		return adoptThreshold, "领养门槛未达（需先完成 5 次对话）"
 	default:
 		log.Printf("travel %s: adopt: %v", logfmt.Label(a.UID, a.Nickname), err)
+		return adoptFailed, "发起领养失败"
 	}
 }
 

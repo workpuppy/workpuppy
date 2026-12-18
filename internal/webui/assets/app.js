@@ -31,6 +31,7 @@ const state = {
   totalCredits: 0,   // 整池当前积分（/status 各账号之和），概览曲线最后一个点用
   chartUID: '',      // 积分曲线弹窗当前账号
   chartDays: 7,      // 积分曲线区间（7 / 15 / 30，默认 7）
+  creditAction: null, // 账号明细弹窗里正在同步执行的动作：{uid, kind:'checkin'|'travel'} | null
 
   // 概览轮询（5s）：timer 只在概览视图存在；in-flight 防叠加；
   // chartSig/DrawnAt 控制曲线的重画频率。
@@ -220,7 +221,17 @@ async function api(path, opts = {}) {
     throw new Error('管理密码尚未初始化：请按页面提示设置密码');
   }
   if (resp.status === 404 && path.startsWith('/admin')) {
-    throw new Error('管理面已关闭：在 data/config.json 里把 admin.enabled 改回 true 后重启容器');
+    // 管理面关闭时所有 /admin/* 都是纯文本 404；但账号已不在池中等业务 404 也走这个状态码。
+    // 两者必须分开：否则删号后点单账号动作会误报「管理面已关闭」。
+    const raw = await resp.text();
+    let code = '';
+    try { code = ((JSON.parse(raw) || {}).error || {}).code || ''; } catch { /* 非 JSON 即路由不存在 */ }
+    if (code !== 'not_found') {
+      throw new Error('管理面已关闭：在 data/config.json 里把 admin.enabled 改回 true 后重启容器');
+    }
+    const err = new Error('HTTP 404：' + raw.slice(0, 400));
+    err.status = 404;
+    throw err;
   }
   if (!resp.ok) {
     const err = new Error('HTTP ' + resp.status + '：' + (await resp.text()).slice(0, 400));
@@ -765,20 +776,149 @@ function renderCreditChart() {
   renderChart('creditModalChart', labels, rows);
 }
 
-// openCreditChart 打开某账号的积分曲线弹窗（默认近 7 天）。
-async function openCreditChart(uid) {
-  state.chartUID = uid;
-  state.chartDays = 7;
+// renderCreditModalChrome 刷新「账号明细」弹窗的标题与账号摘要（动作完成后再调用一次，
+// 让积分变化原地可见；标题保留 UID，弹窗同时承担单账号操作入口）。
+function renderCreditModalChrome(uid) {
   const acc = (state.accounts || []).find((a) => a.uid === uid);
   // 弹窗标题下的当前积分按**可用**口径：凭证失效账号显示 0，账面余额放进括号说明。
   const usable = acc && acc.token_invalid ? 0 : Number((acc || {}).credits || 0);
-  $('#creditModalTitle').textContent = '积分曲线 · ' + uid;
+  $('#creditModalTitle').textContent = '账号明细 · ' + uid;
   $('#creditModalMeta').textContent = acc
     ? [acc.nickname || '', realmText(acc.realm),
       '当前可用积分 ' + fmtNum(usable) +
       (acc.token_invalid ? '（账面 ' + fmtNum(acc.credits) + '，凭证失效不可用）' : '')]
       .filter(Boolean).join(' · ')
     : '';
+}
+
+// syncCreditActionButtons 同步弹窗顶部两个动作按钮的忙碌态：
+// 当前动作显示进行中文案，另一个也置灰（同一账号不并行打签到与旅行）；
+// 同步请求结束后恢复，不关闭弹窗、不重置区间。
+function syncCreditActionButtons() {
+  const checkinBtn = $('#btnCreditCheckin');
+  const travelBtn = $('#btnCreditTravel');
+  if (!checkinBtn || !travelBtn) return;
+  const busy = state.creditAction;
+  checkinBtn.disabled = !!busy;
+  travelBtn.disabled = !!busy;
+  checkinBtn.textContent = busy && busy.kind === 'checkin' ? '签到中…' : '签到';
+  travelBtn.textContent = busy && busy.kind === 'travel' ? '旅行中…' : '猫猫旅行';
+}
+
+// briefError 错误详情只保留开头一段：上游报错可能带整段响应体，提示气泡不宜无限变长。
+function briefError(text, max = 180) {
+  const s = String(text || '').trim();
+  return s.length > max ? s.slice(0, max) + '…' : s;
+}
+
+// checkinOutcomeText 把服务端结构化签到回执翻成可直接读的中文；
+// 状态/是否执行仍由服务端判定，这里只负责措辞，不推断成败。
+function checkinOutcomeText(out) {
+  const o = out || {};
+  const status = String(o.status || '');
+  const detail = briefError(o.detail);
+  if (status === 'ok') {
+    const credits = (o.credits === undefined || o.credits === null) ? '' : '，当前可用积分 ' + fmtNum(o.credits);
+    return '签到成功' + credits;
+  }
+  if (status === 'already') return '今日已签到，无需重复签到';
+  if (status === 'fail') return '签到失败' + (detail ? '：' + detail : '');
+  if (status === 'skipped') {
+    switch (detail) {
+      case 'disabled': return '账号已禁用，未执行签到';
+      case 'token_invalid': return '凭证失效，未执行签到';
+      case 'refresh paused': return '账号处于刷新风控暂停，未执行签到';
+      case 'no credentials': return '没有可用凭证，未执行签到';
+      case 'global': return '国际版账号没有签到体系，未执行签到';
+      default: return '未执行签到' + (detail ? '：' + detail : '');
+    }
+  }
+  return detail || '签到已完成';
+}
+
+function checkinOutcomeTone(out) {
+  const status = String((out || {}).status || '');
+  if (status === 'ok' || status === 'already') return 'success';
+  return status === 'fail' ? 'warning' : 'secondary';
+}
+
+// travelOutcomeText 单账号旅行也是「一趟巡检最多一步」：直接展示服务端给出
+// 本次真实推进（领养/派出/领奖）或未推进的原因，不在前端拼凑步骤。
+function travelOutcomeText(out) {
+  const o = out || {};
+  const status = String(o.status || '');
+  const detail = briefError(o.detail);
+  if (status === 'fail') return '猫猫旅行失败' + (detail ? '：' + detail : '');
+  if (status === 'skipped') return detail || '本次无需执行';
+  return detail || '猫猫旅行已完成';
+}
+
+function travelOutcomeTone(out) {
+  const status = String((out || {}).status || '');
+  if (status === 'adopted' || status === 'departed' || status === 'claimed') return 'success';
+  return status === 'fail' ? 'warning' : 'secondary';
+}
+
+// refreshCreditAccountView 单账号动作完成后原地刷新：账号列表（签到/猫猫状态）、
+// 弹窗标题里的当前积分、以及 30 天账本缓存后按原区间重画曲线；弹窗保持打开。
+async function refreshCreditAccountView(uid) {
+  const modal = $('#creditChartModal');
+  const accountsTask = loadAccounts();
+  let dailyOK = false;
+  try {
+    // 始终取 30 天覆盖三档区间，和 openCreditChart 同一缓存口径。
+    state.creditDaily = await api('/admin/credit-daily?days=30');
+    dailyOK = true;
+  } catch (e) {
+    toast('刷新积分曲线失败：' + String(e.message || e), 'warning');
+  }
+  await accountsTask;
+  if (!modal || !modal.classList.contains('show') || state.chartUID !== uid) return;
+  renderCreditModalChrome(uid);
+  if (dailyOK) renderCreditChart();
+}
+
+// runCreditAccountAction 执行「账号明细」顶部的单账号动作。
+// 后端同步等待真实结果；前端请求期间禁用两个按钮，结果用提示气泡反馈，完成后原地刷新。
+async function runCreditAccountAction(kind) {
+  const uid = String(state.chartUID || '');
+  if (!uid || state.creditAction) return;
+  const isCheckin = kind === 'checkin';
+  state.creditAction = { uid, kind };
+  syncCreditActionButtons();
+  let succeeded = false;
+  try {
+    const suffix = isCheckin ? '/checkin' : '/travel';
+    const out = await api('/admin/accounts/' + encodeURIComponent(uid) + suffix, { method: 'POST', body: {} });
+    succeeded = true;
+    const text = isCheckin ? checkinOutcomeText(out) : travelOutcomeText(out);
+    const tone = isCheckin ? checkinOutcomeTone(out) : travelOutcomeTone(out);
+    toast(uid + '：' + text, tone);
+  } catch (e) {
+    let msg = String(e.message || e);
+    if (e.status === 409) {
+      msg = isCheckin ? '已有签到任务正在执行，请稍后再试' : '已有猫猫旅行任务正在执行，请稍后再试';
+    } else if (e.status === 404) {
+      msg = '账号不存在或已被移除';
+    } else if (e.status === 501) {
+      msg = '调度器未接线，暂时无法执行';
+    }
+    toast(uid + '：' + msg, (e.status === 409 || e.status === 404) ? 'warning' : 'danger');
+  } finally {
+    if (state.creditAction && state.creditAction.uid === uid && state.creditAction.kind === kind) {
+      state.creditAction = null;
+    }
+    syncCreditActionButtons();
+  }
+  if (succeeded) await refreshCreditAccountView(uid);
+}
+
+// openCreditChart 打开某账号的账号明细弹窗（默认近 7 天；顶部可单账号签到/旅行）。
+async function openCreditChart(uid) {
+  state.chartUID = uid;
+  state.chartDays = 7;
+  renderCreditModalChrome(uid);
+  syncCreditActionButtons();
   const host = $('#creditModalChart');
   // 先丢弃旧实例再清空宿主：留着实例会指向被摘掉的 canvas（见 chartFor 的注释）。
   const stale = chartInstances.get('creditModalChart');
@@ -2657,6 +2797,8 @@ function bind() {
   const chartModal = $('#creditChartModal');
   if (chartModal) chartModal.addEventListener('shown.bs.modal', () => resizeCharts());
   observeChartHosts();
+  if ($('#btnCreditCheckin')) $('#btnCreditCheckin').addEventListener('click', () => runCreditAccountAction('checkin'));
+  if ($('#btnCreditTravel')) $('#btnCreditTravel').addEventListener('click', () => runCreditAccountAction('travel'));
 
   $('#btnRefreshAccounts').addEventListener('click', loadAccounts);
   $('#btnCheckinAll').addEventListener('click', checkinAll);

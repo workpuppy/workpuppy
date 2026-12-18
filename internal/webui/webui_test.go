@@ -367,6 +367,59 @@ func TestAccountCreditChartWiring(t *testing.T) {
 	}
 }
 
+// 「积分曲线」弹窗已升级为「账号明细」：标题带 UID，顶部右侧放单账号签到/猫猫旅行。
+// 这里钉住入口页的可见控件、脚本的单账号动作接线，以及按钮相对关闭按钮的顺序。
+func TestAccountDetailSingleActionsWiring(t *testing.T) {
+	idx := httptest.NewRecorder()
+	Handler().ServeHTTP(idx, httptest.NewRequest(http.MethodGet, "/", nil))
+	html := idx.Body.String()
+	for _, want := range []string{
+		`id="creditModalTitle">账号明细</h5>`,
+		`id="btnCreditCheckin"`, `id="btnCreditTravel"`,
+		`credit-modal-actions`, `class="btn btn-primary btn-sm" id="btnCreditCheckin"`, `>签到</button>`,
+		`class="btn btn-outline-primary btn-sm" id="btnCreditTravel"`, `>猫猫旅行</button>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("入口页缺少 %s（账号明细标题/单账号动作按钮）", want)
+		}
+	}
+	titleAt := strings.Index(html, `id="creditModalTitle">账号明细`)
+	checkinAt := strings.Index(html, `id="btnCreditCheckin"`)
+	travelAt := strings.Index(html, `id="btnCreditTravel"`)
+	modalCloseAt := strings.Index(html[titleAt:], `class="btn-close`)
+	if titleAt < 0 || checkinAt < 0 || travelAt < 0 || modalCloseAt < 0 {
+		t.Fatal("账号明细标题/按钮/关闭按钮缺失")
+	}
+	modalCloseAt += titleAt
+	if !(titleAt < checkinAt && checkinAt < travelAt && travelAt < modalCloseAt) {
+		t.Errorf("弹窗顶部顺序应为 标题 → 签到 → 猫猫旅行 → 关闭（title=%d checkin=%d travel=%d close=%d）",
+			titleAt, checkinAt, travelAt, modalCloseAt)
+	}
+	headerStart := strings.Index(html, `<div class="modal-header align-items-start">`)
+	actionsAt := strings.Index(html, `credit-modal-actions`)
+	if headerStart < 0 || actionsAt < titleAt {
+		t.Error("两个动作按钮必须位于弹窗标题栏（modal-header）内")
+	}
+
+	js := httptest.NewRecorder()
+	Handler().ServeHTTP(js, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	body := js.Body.String()
+	for _, want := range []string{
+		"'账号明细 · ' + uid", "renderCreditModalChrome", "syncCreditActionButtons",
+		"checkinOutcomeText", "travelOutcomeText", "refreshCreditAccountView", "runCreditAccountAction",
+		"state.creditAction = { uid, kind }", "已有签到任务正在执行", "已有猫猫旅行任务正在执行",
+		"const suffix = isCheckin ? '/checkin' : '/travel'", "await refreshCreditAccountView(uid)",
+		"/admin/credit-daily?days=30",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("app.js 缺少 %q（账号明细单账号动作/同步等待/刷新接线）", want)
+		}
+	}
+	if strings.Contains(body, "'积分曲线 · '") {
+		t.Error("弹窗标题不应再写成「积分曲线 · UID」")
+	}
+}
+
 // 品牌字标：登录页与导航栏都只显示 WorkPuppy（旧的「WB」徽标 + 「WP」文字已移除）。
 //
 // 回归背景：品牌原来是 `<span class="badge">WB</span>WP` 的两段式，改字标时容易只改

@@ -622,16 +622,21 @@
   </div>
 </div>
 
-<!-- ── 单账号积分曲线弹窗（点账号行第一列的 UID 打开）──────────────────── -->
+<!-- ── 账号明细弹窗（点账号行第一列昵称打开；上半部保留积分曲线）──────────── -->
 <div class="modal fade" id="creditChartModal" tabindex="-1" aria-labelledby="creditModalTitle" aria-hidden="true">
   <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content">
       <div class="modal-header align-items-start">
-        <div>
-          <h5 class="modal-title fs-6" id="creditModalTitle">积分曲线</h5>
+        <div class="me-3">
+          <h5 class="modal-title fs-6" id="creditModalTitle">账号明细</h5>
           <div class="small text-body-secondary" id="creditModalMeta"></div>
         </div>
-        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+        <!-- 单账号动作：只处理弹窗对应的 UID，与账号页顶部的一键操作共用后端状态机。 -->
+        <div class="d-flex align-items-center gap-2 ms-auto flex-shrink-0 credit-modal-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btnCreditCheckin" title="只为当前账号执行一次签到">签到</button>
+          <button type="button" class="btn btn-outline-primary btn-sm" id="btnCreditTravel" title="只为当前账号推进一步猫猫旅行（领养 / 派出 / 领奖）">猫猫旅行</button>
+          <button type="button" class="btn-close ms-1" data-bs-dismiss="modal" aria-label="关闭"></button>
+        </div>
       </div>
       <div class="modal-body">
         <div class="d-flex flex-wrap gap-2 align-items-center mb-2">

@@ -176,6 +176,13 @@ type CheckinOutcome struct {
 // ErrBusy 已有一次签到正在执行（手动入口与定时撞车）。
 var ErrBusy = errors.New("checkin already running")
 
+// ErrTravelBusy 已有一趟猫猫旅行巡检正在执行（手动入口与定时/补跑撞车）。
+var ErrTravelBusy = errors.New("travel already running")
+
+// ErrAccountNotFound 指定 UID 不在池内（例如刚被删除，或弹窗打开后账号离池）。
+// 账号不存在与「在池但被跳过」必须区分：前者是调用目标失效，后者仍要返回跳过原因。
+var ErrAccountNotFound = errors.New("account not found")
+
 // locFor 生效的排程时区：配了（config schedule.timezone）就用配的；没配则沿用
 // now 自带时区——即改动前的老行为，保证零值 Config 的调用方/测试与本机时区无关。
 //
@@ -553,6 +560,25 @@ func (s *Scheduler) dailyCheckinWithRetry(ctx context.Context, a *auth.Auth, lab
 // 一次刷新失败不再立即杀号，连续 sessionDeadThreshold 次才禁用，刷新成功清计数。
 func (s *Scheduler) CheckinAll() ([]CheckinOutcome, error) {
 	return s.checkinAll(context.Background())
+}
+
+// CheckinAccount 单账号签到：只跑一键签到的范围过滤版实现（checkinAllScoped），
+// 不另写一套状态机——已签到跳过、凭证预刷新、失败重试、余额回写与解冻都走同一条链路。
+//
+// 同步返回该账号的最终结果；手动单账号只有它一个目标，不会触发账号间等待。
+// 与全量签到共用 checkinMu：撞上手动/定时批量时返回 ErrBusy，绝不并发打上游。
+func (s *Scheduler) CheckinAccount(uid string) (CheckinOutcome, error) {
+	var zero CheckinOutcome
+	outcomes, err := s.checkinAllScoped(context.Background(), map[string]bool{uid: true})
+	if err != nil {
+		return zero, err
+	}
+	for _, oc := range outcomes {
+		if oc.UID == uid {
+			return oc, nil
+		}
+	}
+	return zero, ErrAccountNotFound
 }
 
 func (s *Scheduler) checkinAll(ctx context.Context) ([]CheckinOutcome, error) {
